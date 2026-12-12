@@ -1,0 +1,1108 @@
+import { computed, Injectable, signal } from '@angular/core';
+import { collection, doc, getDoc, getDocs, onSnapshot, query, runTransaction, Unsubscribe, where, writeBatch } from 'firebase/firestore';
+import { fbDb } from './firebase';
+import { buildSeed, SEED_VERSION } from './seed';
+import {
+  AuditEntry, BackupMeta, Batch, CartLine, Customer, CustomerPayment, DbState, Item, PaymentMethod, PayLine, Purchase, PurchaseLine,
+  ReturnDoc, Role, Sale, SaleLine, Settings, Shift, Supplier, User,
+} from './models';
+import { daysUntil, paymentLabel, round2, todayISO, uid, ymd, addDays } from './util';
+
+/** اسم كل مجموعة في Firestore مقابل الحقل اللي في الحالة */
+const COLLECTIONS = {
+  items: 'items',
+  batches: 'batches',
+  sales: 'invoices',
+  returns: 'returns',
+  purchases: 'purchases',
+  suppliers: 'suppliers',
+  customers: 'customers',
+  customerPayments: 'customerPayments',
+  shifts: 'shifts',
+  audit: 'audit',
+  users: 'users',
+} as const;
+
+type ArrayKey = keyof typeof COLLECTIONS;
+
+const SETTINGS_DOC = 'main';
+
+@Injectable({ providedIn: 'root' })
+export class Db {
+  private state = signal<DbState>(buildSeed());
+
+  /** آخر نسخة اتكتبت على Firestore (عشان نكتب الفرق بس) */
+  private written: Record<string, Map<string, string>> = {};
+  private settingsWritten = '';
+
+  /** الواجهة بتقفل الكتابة لحساب العرض فقط — والقواعد على السيرفر هي اللي بتمنع فعليًا */
+  writable = false;
+
+  /** مين مسموح له يقرأ المشتريات (أسعار الشراء) وقائمة المستخدمين — نفس قواعد Firestore */
+  canReadPurchases = false;
+  canReadUsers = false;
+  canReadAudit = false;
+
+  readonly ready = signal(false);
+  readonly syncError = signal('');
+  /** قائمة النسخ الاحتياطية المحفوظة على السيرفر */
+  readonly backups = signal<BackupMeta[]>([]);
+
+  /** اشتراكات المزامنة اللحظية (onSnapshot) */
+  private subs: Unsubscribe[] = [];
+
+  readonly data = this.state.asReadonly();
+  readonly items = computed(() => this.state().items);
+  readonly batches = computed(() => this.state().batches);
+  readonly sales = computed(() => this.state().sales);
+  readonly returns = computed(() => this.state().returns);
+  readonly purchases = computed(() => this.state().purchases);
+  readonly suppliers = computed(() => this.state().suppliers);
+  readonly customers = computed(() => this.state().customers);
+  readonly customerPayments = computed(() => this.state().customerPayments);
+  readonly users = computed(() => this.state().users);
+  readonly shifts = computed(() => this.state().shifts);
+  readonly auditLog = computed(() => this.state().audit);
+  /** الفواتير السارية (بدون الملغاة) — كل التقارير بتتحسب عليها */
+  readonly validSales = computed(() => this.state().sales.filter(s => !s.voided));
+  readonly settings = computed(() => this.state().settings);
+
+  private commit(next: DbState) {
+    this.state.set(next);
+    this.flush(next);
+  }
+
+  private patch(part: Partial<DbState>) {
+    this.commit({ ...this.state(), ...part });
+  }
+
+  // ---------- التحميل من Firestore ----------
+  async loadAll(): Promise<void> {
+    const entries = Object.entries(COLLECTIONS) as Array<[ArrayKey, string]>;
+    const allowed = (key: ArrayKey) =>
+      key === 'purchases' ? this.canReadPurchases
+        : key === 'users' ? this.canReadUsers
+          : key === 'audit' ? this.canReadAudit
+            : true;
+    const wanted = entries.filter(([key]) => allowed(key));
+    const snaps = await Promise.all(wanted.map(([, col]) => getDocs(collection(fbDb, col))));
+    const next: Partial<Record<ArrayKey, unknown[]>> = {};
+    wanted.forEach(([key], idx) => {
+      next[key] = snaps[idx].docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
+    });
+
+    const sSnap = await getDoc(doc(fbDb, 'settings', SETTINGS_DOC));
+    const sData = (sSnap.exists() ? sSnap.data() : null) as
+      | { settings?: Settings; invoiceSeq?: number; seededAt?: string; version?: number }
+      | null;
+
+    const fallback = buildSeed();
+    const st: DbState = {
+      version: sData?.version ?? SEED_VERSION,
+      seededAt: sData?.seededAt ?? new Date().toISOString(),
+      items: (next.items ?? []) as Item[],
+      batches: (next.batches ?? []) as Batch[],
+      sales: (next.sales ?? []) as Sale[],
+      returns: (next.returns ?? []) as ReturnDoc[],
+      purchases: (next.purchases ?? []) as Purchase[],
+      suppliers: (next.suppliers ?? []) as Supplier[],
+      customers: (next.customers ?? []) as Customer[],
+      customerPayments: (next.customerPayments ?? []) as CustomerPayment[],
+      shifts: (next.shifts ?? []) as Shift[],
+      audit: (next.audit ?? []) as AuditEntry[],
+      users: ((next.users ?? []) as User[]).length ? ((next.users ?? []) as User[]) : fallback.users,
+      settings: sData?.settings ?? fallback.settings,
+      invoiceSeq: sData?.invoiceSeq ?? 1,
+    };
+
+    // قاعدة فاضية + الحساب بيقدر يكتب (مدير) → نزرع بيانات الديمو مرة واحدة
+    if (!st.items.length && this.writable) {
+      const fresh = buildSeed();
+      this.state.set(fresh);
+      this.written = {};
+      this.settingsWritten = '';
+      this.flush(fresh, true);
+      this.ready.set(true);
+      this.listen();
+      return;
+    }
+
+    this.written = this.snapshotMaps(st);
+    this.settingsWritten = this.settingsJson(st);
+    this.state.set(st);
+    this.ready.set(true);
+    this.listen();
+  }
+
+  /** مزامنة لحظية: أي تغيير على Firestore (من جهاز تاني) بيوصل هنا فورًا */
+  private listen() {
+    this.unlisten();
+    for (const [key, col] of Object.entries(COLLECTIONS) as Array<[ArrayKey, string]>) {
+      if (col === COLLECTIONS.users && !this.canReadUsers) continue;
+      if (col === COLLECTIONS.purchases && !this.canReadPurchases) continue;
+      if (col === COLLECTIONS.audit && !this.canReadAudit) continue;
+      this.subs.push(onSnapshot(
+        collection(fbDb, col),
+        snap => {
+          const arr = snap.docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
+          const m = new Map<string, string>();
+          for (const e of arr) m.set(e['id'] as string, JSON.stringify(this.clean(e)));
+          this.written[col] = m;
+          this.state.set({ ...this.state(), [key]: arr } as DbState);
+        },
+        () => { /* مفيش صلاحية قراءة لهذه المجموعة */ },
+      ));
+    }
+    if (this.canReadUsers) {
+      this.subs.push(onSnapshot(
+        query(collection(fbDb, 'settings'), where('kind', '==', 'backup')),
+        snap => {
+          const list = snap.docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }) as unknown as BackupMeta);
+          list.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
+          this.backups.set(list);
+        },
+        () => { /* مفيش صلاحية */ },
+      ));
+    }
+    this.subs.push(onSnapshot(
+      doc(fbDb, 'settings', SETTINGS_DOC),
+      snap => {
+        if (!snap.exists()) return;
+        const d = snap.data() as { settings?: Settings; invoiceSeq?: number; seededAt?: string; version?: number };
+        this.settingsWritten = this.settingsJson({
+          settings: d.settings, invoiceSeq: d.invoiceSeq, seededAt: d.seededAt, version: d.version,
+        } as DbState);
+        this.state.set({
+          ...this.state(),
+          settings: d.settings ?? this.state().settings,
+          invoiceSeq: d.invoiceSeq ?? this.state().invoiceSeq,
+          seededAt: d.seededAt ?? this.state().seededAt,
+        });
+      },
+      () => { /* ignore */ },
+    ));
+  }
+
+  unlisten() {
+    this.subs.forEach(u => u());
+    this.subs = [];
+  }
+
+  /** كلمة المرور مش بتتخزن على السيرفر — المصدر هو Firebase Auth */
+  private clean(e: Record<string, unknown>): Record<string, unknown> {
+    const { password, ...rest } = e ?? {};
+    return rest;
+  }
+
+  private snapshotMaps(st: DbState): Record<string, Map<string, string>> {
+    const out: Record<string, Map<string, string>> = {};
+    for (const [key, col] of Object.entries(COLLECTIONS)) {
+      const arr = ((st as unknown as Record<string, unknown[]>)[key] ?? []) as Array<Record<string, unknown>>;
+      const m = new Map<string, string>();
+      for (const e of arr) {
+        if (e && typeof e['id'] === 'string' && e['id']) m.set(e['id'] as string, JSON.stringify(this.clean(e)));
+      }
+      out[col] = m;
+    }
+    return out;
+  }
+
+  private settingsJson(st: DbState): string {
+    return JSON.stringify({ settings: st.settings, invoiceSeq: st.invoiceSeq, seededAt: st.seededAt, version: st.version });
+  }
+
+  /** بيكتب الفرق بين الحالة الحالية وآخر نسخة اتكتبت (مش كل حاجة كل مرة) */
+  private flush(st: DbState, force = false) {
+    if (!this.writable) return;
+
+    const target = this.snapshotMaps(st);
+    const ops: Array<{ path: string; data?: Record<string, unknown> }> = [];
+
+    for (const [col, map] of Object.entries(target)) {
+      // مجموعة users بتتدار من لوحة Firebase (الحساب الحقيقي في Auth) — مش بنكتبها من التطبيق
+      if (col === COLLECTIONS.users) continue;
+      const prev = force ? new Map<string, string>() : (this.written[col] ?? new Map<string, string>());
+      for (const [id, json] of map) {
+        if (prev.get(id) !== json) ops.push({ path: `${col}/${id}`, data: JSON.parse(json) as Record<string, unknown> });
+      }
+      if (!force) {
+        for (const id of prev.keys()) {
+          if (!map.has(id)) ops.push({ path: `${col}/${id}` });
+        }
+      }
+    }
+
+    const sJson = this.settingsJson(st);
+    if (force || sJson !== this.settingsWritten) {
+      ops.push({ path: `settings/${SETTINGS_DOC}`, data: JSON.parse(sJson) as Record<string, unknown> });
+    }
+
+    this.written = target;
+    this.settingsWritten = sJson;
+
+    if (!ops.length) return;
+    this.push(ops);
+  }
+
+  private push(ops: Array<{ path: string; data?: Record<string, unknown> }>) {
+    const chunks: Array<typeof ops> = [];
+    for (let i = 0; i < ops.length; i += 400) chunks.push(ops.slice(i, i + 400));
+    void (async () => {
+      try {
+        for (const chunk of chunks) {
+          const b = writeBatch(fbDb);
+          for (const op of chunk) {
+            const ref = doc(fbDb, op.path);
+            if (op.data) b.set(ref, op.data);
+            else b.delete(ref);
+          }
+          await b.commit();
+        }
+        this.syncError.set('');
+      } catch (e) {
+        // فشل الحفظ → نصفّر الذاكرة عشان المحاولة الجاية تكتب تاني
+        this.written = {};
+        this.settingsWritten = '';
+        this.syncError.set((e as Error)?.message || 'فشل حفظ البيانات على السيرفر');
+        console.error('Firestore sync failed', e);
+      }
+    })();
+  }
+
+  // ---------- استعلامات ----------
+  item(id: string): Item | undefined {
+    return this.state().items.find(i => i.id === id);
+  }
+
+  stockOf(itemId: string): number {
+    return this.state().batches
+      .filter(b => b.itemId === itemId)
+      .reduce((s, b) => s + Math.max(0, b.qty), 0);
+  }
+
+  /** الكمية القابلة للبيع: الدفعات غير المنتهية فقط */
+  sellableStockOf(itemId: string): number {
+    return this.state().batches
+      .filter(b => b.itemId === itemId && daysUntil(b.expiry) >= 0)
+      .reduce((s, b) => s + Math.max(0, b.qty), 0);
+  }
+
+  /** تعريف واحد للتنبيهات — نفس الرقم في الشارة والصفحة واللوحة */
+  alertSummary(): { low: number; expired: number; soon: number; total: number } {
+    const low = this.lowStockItems().length;
+    const expired = this.expiredBatches().length;
+    const soon = this.expiringBatches().filter(b => daysUntil(b.expiry) >= 0).length;
+    return { low, expired, soon, total: low + expired + soon };
+  }
+
+  /** كمية منتهية الصلاحية متبقية في المخزون */
+  expiredStockOf(itemId: string): number {
+    return this.state().batches
+      .filter(b => b.itemId === itemId && daysUntil(b.expiry) < 0)
+      .reduce((s, b) => s + Math.max(0, b.qty), 0);
+  }
+
+  batchesOf(itemId: string): Batch[] {
+    return this.state().batches
+      .filter(b => b.itemId === itemId)
+      .sort((a, b) => a.expiry.localeCompare(b.expiry));
+  }
+
+  stockStatus(itemId: string): 'out' | 'low' | 'ok' {
+    const it = this.item(itemId);
+    const s = this.stockOf(itemId);
+    if (!it) return 'ok';
+    if (s <= 0) return 'out';
+    if (s <= it.minStock) return 'low';
+    return 'ok';
+  }
+
+  /** الدفعات الصالحة القريبة من الانتهاء */
+  expiringBatches(days?: number): Batch[] {
+    const limit = days ?? this.state().settings.expiryAlertDays;
+    return this.state().batches
+      .filter(b => b.qty > 0 && daysUntil(b.expiry) <= limit)
+      .sort((a, b) => a.expiry.localeCompare(b.expiry));
+  }
+
+  expiredBatches(): Batch[] {
+    return this.state().batches
+      .filter(b => b.qty > 0 && daysUntil(b.expiry) < 0)
+      .sort((a, b) => a.expiry.localeCompare(b.expiry));
+  }
+
+  lowStockItems(): Item[] {
+    return this.state().items.filter(i => i.active && this.stockOf(i.id) <= i.minStock);
+  }
+
+  /** الكمية اللي اترجعت فعلاً من صنف معين في فاتورة معينة */
+  returnedQty(saleId: string, itemId: string): number {
+    return this.state().returns
+      .filter(r => r.saleId === saleId)
+      .reduce((sum, r) => sum + r.lines.filter(l => l.itemId === itemId).reduce((a, l) => a + l.qty, 0), 0);
+  }
+
+  /** الكمية المباعة من صنف في فاتورة (كل السطور) */
+  soldQty(saleId: string, itemId: string): number {
+    const sale = this.state().sales.find(s => s.id === saleId);
+    if (!sale) return 0;
+    return sale.lines.filter(l => l.itemId === itemId).reduce((a, l) => a + l.qty, 0);
+  }
+
+  /** المتاح للمرتجع = المباع − اللي اترجع قبل كده */
+  returnableQty(saleId: string, itemId: string): number {
+    return Math.max(0, this.soldQty(saleId, itemId) - this.returnedQty(saleId, itemId));
+  }
+
+  returnsOfSale(saleId: string): ReturnDoc[] {
+    return this.state().returns.filter(r => r.saleId === saleId);
+  }
+
+  /** المقارنة بالأرقام (epoch) مش بالنصوص — عشان التوقيت المحلي ما يزحلقش الفواتير */
+  salesBetween(fromISO: string, toISO: string): Sale[] {
+    const from = Date.parse(fromISO);
+    const to = Date.parse(toISO);
+    return this.state().sales.filter(s => {
+      if (s.voided) return false;
+      const t = Date.parse(s.createdAt);
+      return t >= from && t <= to;
+    });
+  }
+
+  profitOf(sale: Sale): number {
+    const cost = sale.lines.reduce((a, l) => a + l.qty * l.cost, 0);
+    return sale.total - cost;
+  }
+
+  topItems(sales: Sale[], limit = 8): Array<{ itemId: string; name: string; qty: number; revenue: number; profit: number }> {
+    const map = new Map<string, { itemId: string; name: string; qty: number; revenue: number; profit: number }>();
+    for (const s of sales) {
+      for (const l of s.lines) {
+        const cur = map.get(l.itemId) ?? { itemId: l.itemId, name: l.name, qty: 0, revenue: 0, profit: 0 };
+        cur.qty += l.qty;
+        cur.revenue += l.qty * l.price;
+        cur.profit += l.qty * (l.price - l.cost);
+        map.set(l.itemId, cur);
+      }
+    }
+    return [...map.values()].sort((a, b) => b.qty - a.qty).slice(0, limit);
+  }
+
+  // ---------- العملاء والآجل ----------
+  customer(id: string): Customer | undefined {
+    return this.state().customers.find(c => c.id === id);
+  }
+
+  /** رصيد العميل المدين (موجب = عليه فلوس) */
+  balanceOf(customerId: string): number {
+    const sales = this.state().sales.filter(s => s.customerId === customerId);
+    const creditSales = sales.filter(s => s.payment === 'credit');
+    const due = creditSales.reduce((a, s) => a + (s.total - s.paid) - s.returnedTotal, 0);
+    const paid = this.state().customerPayments.filter(p => p.customerId === customerId).reduce((a, p) => a + p.amount, 0);
+    return Math.max(0, Math.round((due - paid) * 100) / 100);
+  }
+
+  totalReceivables(): number {
+    return this.state().customers.reduce((a, c) => a + this.balanceOf(c.id), 0);
+  }
+
+  saveCustomer(c: Customer) {
+    const customers = this.state().customers.slice();
+    const i = customers.findIndex(x => x.id === c.id);
+    if (i >= 0) customers[i] = { ...c };
+    else customers.unshift({ ...c, id: c.id || uid('cus-') });
+    this.patch({ customers });
+  }
+
+  deleteCustomer(id: string) {
+    if (this.balanceOf(id) > 0) throw new Error('مينفعش تحذف عميل عليه رصيد — سدد الحساب الأول');
+    const customers = this.state().customers.map(c => c.id === id ? { ...c, active: false } : c);
+    this.patch({ customers });
+  }
+
+  addCustomerPayment(
+    customerId: string, amount: number, method: PaymentMethod, note: string, userName: string,
+    opts?: { userId?: string; shiftId?: string },
+  ): CustomerPayment {
+    if (!this.customer(customerId)) throw new Error('العميل غير موجود');
+    if (!(amount > 0)) throw new Error('المبلغ لازم يكون أكبر من صفر');
+    const pay: CustomerPayment = {
+      id: uid('pay-'),
+      customerId,
+      amount,
+      method,
+      note: note?.trim() || undefined,
+      createdAt: new Date().toISOString(),
+      userName,
+      userId: opts?.userId,
+      shiftId: opts?.shiftId,
+    };
+    const aud = this.makeAudit('customer.pay', 'customer', this.customer(customerId)?.name ?? customerId,
+      `تحصيل ${amount} من ${this.customer(customerId)?.name ?? 'عميل'} (${paymentLabel(method)})`, userName, opts?.userId ?? '', amount);
+    this.commit({
+      ...this.state(),
+      customerPayments: [pay, ...this.state().customerPayments],
+      audit: [aud, ...this.state().audit],
+    });
+    return pay;
+  }
+
+  /** كشف حساب العميل: فواتير آجل (مدين) ومدفوعات ومرتجعات (دائن) */
+  customerStatement(customerId: string): Array<{ date: string; type: string; ref: string; debit: number; credit: number; balance: number }> {
+    const rows: Array<{ date: string; type: string; ref: string; debit: number; credit: number }> = [];
+    this.state().sales.filter(s => s.customerId === customerId).forEach(s => {
+      if (s.payment !== 'credit') return;
+      rows.push({ date: s.createdAt, type: 'فاتورة آجل', ref: s.invoiceNo, debit: s.total - s.paid, credit: 0 });
+      if (s.returnedTotal > 0) {
+        rows.push({ date: s.createdAt, type: 'مرتجع', ref: s.invoiceNo, debit: 0, credit: s.returnedTotal });
+      }
+    });
+    this.state().customerPayments.filter(p => p.customerId === customerId).forEach(p => {
+      rows.push({ date: p.createdAt, type: 'دفعة', ref: p.method === 'cash' ? 'نقدي' : p.method === 'card' ? 'بطاقة' : 'محفظة', debit: 0, credit: p.amount });
+    });
+    rows.sort((a, b) => a.date.localeCompare(b.date));
+    let bal = 0;
+    return rows.map(r => {
+      bal += r.debit - r.credit;
+      return { ...r, balance: Math.round(bal * 100) / 100 };
+    });
+  }
+
+  // ---------- الأصناف ----------
+  saveItem(item: Item) {
+    const items = this.state().items.slice();
+    const i = items.findIndex(x => x.id === item.id);
+    if (i >= 0) items[i] = { ...item };
+    else items.unshift({ ...item, id: item.id || uid('it-') });
+    this.patch({ items });
+  }
+
+  deleteItem(id: string) {
+    // إخفاء الصنف بدل حذف تاريخه
+    const items = this.state().items.map(i => i.id === id ? { ...i, active: false } : i);
+    this.patch({ items });
+  }
+
+  restoreItem(id: string) {
+    const items = this.state().items.map(i => i.id === id ? { ...i, active: true } : i);
+    this.patch({ items });
+  }
+
+  // ---------- البيع ----------
+  /** رقم الفاتورة بيتحدد من السيرفر بمعاملة ذرية — مستحيل يتكرر حتى لو اتنين باعوا في نفس اللحظة */
+  async nextInvoiceNo(): Promise<string> {
+    const ref = doc(fbDb, 'settings', SETTINGS_DOC);
+    let seq = 0;
+    try {
+      seq = await runTransaction(fbDb, async tx => {
+        const snap = await tx.get(ref);
+        const cur = snap.exists() ? Number((snap.data() as { invoiceSeq?: number }).invoiceSeq ?? 1) : 1;
+        const next = Number.isFinite(cur) && cur > 0 ? cur : 1;
+        tx.set(ref, { invoiceSeq: next + 1 }, { merge: true });
+        return next;
+      });
+    } catch {
+      throw new Error('تعذر تحديد رقم فاتورة فريد من السيرفر — اتأكد من الاتصال وجرب تاني');
+    }
+    const d = new Date();
+    const tag = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}`;
+    return `INV-${tag}-${String(seq).padStart(4, '0')}`;
+  }
+
+  async sell(input: {
+    lines: CartLine[];
+    discount: number;
+    payments: PayLine[];
+    customerName?: string;
+    customerId?: string;
+    shiftId?: string;
+    userId: string;
+    userName: string;
+  }): Promise<Sale> {
+    const st = this.state();
+    if (!input.lines.length) throw new Error('السلة فاضية');
+
+    const pays: PayLine[] = (input.payments ?? [])
+      .filter(p => p && p.amount > 0)
+      .map(p => ({ method: p.method, amount: round2(p.amount) }));
+    if (!pays.length && !input.customerId) throw new Error('حدد طريقة الدفع والمبلغ');
+
+    const batches = st.batches.map(b => ({ ...b }));
+    const lines: SaleLine[] = [];
+
+    for (const cl of input.lines) {
+      const item = st.items.find(i => i.id === cl.itemId);
+      if (!item) throw new Error('صنف غير موجود');
+      const available = batches
+        .filter(b => b.itemId === cl.itemId && daysUntil(b.expiry) >= 0)
+        .reduce((s2, b) => s2 + Math.max(0, b.qty), 0);
+      if (available <= 0) {
+        throw new Error(`«${item.tradeName}» منتهي الصلاحية أو غير متوفر — ممنوع البيع`);
+      }
+      if (cl.qty > available) {
+        throw new Error(`الكمية الصالحة المتاحة من «${item.tradeName}» هي ${round2(available)} فقط`);
+      }
+      let left = cl.qty;
+      let cost = 0;
+      const allocs: Array<{ batchId: string; qty: number }> = [];
+      const pool = batches
+        .filter(b => b.itemId === cl.itemId && b.qty > 0 && daysUntil(b.expiry) >= 0)
+        .sort((a, b) => a.expiry.localeCompare(b.expiry)); // FEFO: الأقرب انتهاءً يخرج الأول
+      for (const b of pool) {
+        if (left <= 0) break;
+        const take = Math.min(left, b.qty);
+        b.qty = round2(b.qty - take);
+        left = round2(left - take);
+        cost += take * b.buyPrice;
+        allocs.push({ batchId: b.id, qty: take });
+      }
+      lines.push({
+        itemId: item.id,
+        name: item.tradeName,
+        batchId: allocs[0]?.batchId ?? null,
+        qty: cl.qty,
+        price: cl.price,
+        cost: cost / cl.qty,
+        discount: 0,
+        allocs,
+      });
+    }
+
+    const subtotal = round2(lines.reduce((a, l) => a + l.qty * l.price, 0));
+    const discount = Math.min(Math.max(0, input.discount || 0), subtotal);
+    const total = round2(Math.max(0, subtotal - discount));
+    const tendered = round2(pays.reduce((a, p) => a + p.amount, 0));
+    const cashTendered = pays.filter(p => p.method === 'cash').reduce((a, p) => a + p.amount, 0);
+    if (tendered > total && cashTendered < tendered) {
+      throw new Error('المبلغ المدفوع أكبر من الإجمالي — الزيادة مسموحة في النقدي بس');
+    }
+    const paid = round2(Math.min(tendered, total));
+    const creditPart = round2(Math.max(0, total - paid));
+    if (creditPart > 0 && !input.customerId) {
+      throw new Error('المتبقي على العميل لازم يكون آجل على عميل مسجل — اختر عميل أو خليه يدفع الكل');
+    }
+    const payment: PaymentMethod = creditPart > 0 ? 'credit' : (pays[0]?.method ?? 'cash');
+
+    const invoiceNo = await this.nextInvoiceNo();
+    const sale: Sale = {
+      id: uid('sale-'),
+      invoiceNo,
+      lines,
+      subtotal,
+      discount,
+      total,
+      payment,
+      paid,
+      change: round2(Math.max(0, tendered - total)),
+      payments: pays,
+      customerName: input.customerId ? this.customer(input.customerId)?.name : (input.customerName?.trim() || undefined),
+      customerId: input.customerId,
+      createdAt: new Date().toISOString(),
+      userId: input.userId,
+      userName: input.userName,
+      status: 'completed',
+      returnedTotal: 0,
+      shiftId: input.shiftId,
+    };
+
+    const aud = this.makeAudit(
+      'sale', 'invoice', sale.invoiceNo,
+      `بيع ${lines.length} صنف بمبلغ ${total} (${payment === 'credit' ? 'آجل' : 'مدفوع'})` +
+        (pays.length > 1 ? ` — دفع مقسم: ${pays.map(p => `${paymentLabel(p.method)} ${p.amount}`).join(' + ')}` : ''),
+      input.userName, input.userId, total,
+    );
+
+    this.commit({
+      ...st,
+      batches,
+      sales: [...st.sales, sale],
+      audit: [aud, ...st.audit],
+    });
+    return sale;
+  }
+
+  /** المبلغ النقدي الفعلي اللي دخل الدرج من فاتورة */
+  cashIn(sale: Sale): number {
+    const cash = sale.payments?.length
+      ? sale.payments.filter(p => p.method === 'cash').reduce((a, p) => a + p.amount, 0)
+      : (sale.payment === 'cash' ? sale.paid : 0);
+    return round2(Math.max(0, cash - (sale.change || 0)));
+  }
+
+  private methodTotals(sale: Sale): Record<string, number> {
+    const out: Record<string, number> = { cash: 0, card: 0, wallet: 0 };
+    if (sale.payments?.length) {
+      for (const p of sale.payments) out[p.method] = round2((out[p.method] ?? 0) + p.amount);
+      out['cash'] = this.cashIn(sale);
+    } else if (sale.payment !== 'credit') {
+      out[sale.payment] = round2((out[sale.payment] ?? 0) + sale.paid);
+    }
+    return out;
+  }
+
+  /** إلغاء فاتورة: يرجّع الكميات للتشغيلات اللي اتباعت منها ويسجّل الحركة */
+  voidSale(saleId: string, reason: string, userName: string, userId: string): Sale {
+    const st = this.state();
+    const sale = st.sales.find(s => s.id === saleId);
+    if (!sale) throw new Error('الفاتورة غير موجودة');
+    if (sale.voided) throw new Error('الفاتورة ملغاة بالفعل');
+    if (!reason.trim()) throw new Error('اكتب سبب الإلغاء');
+    const batches = st.batches.map(b => ({ ...b }));
+    for (const l of sale.lines) {
+      const allocs = l.allocs?.length ? l.allocs : (l.batchId ? [{ batchId: l.batchId, qty: l.qty }] : []);
+      for (const a of allocs) {
+        const b = batches.find(x => x.id === a.batchId);
+        if (b) b.qty = round2(b.qty + a.qty);
+      }
+    }
+    const voided: Sale = {
+      ...sale, voided: true, status: 'voided',
+      voidReason: reason.trim(), voidedBy: userName, voidedAt: new Date().toISOString(),
+    };
+    const aud = this.makeAudit('invoice.void', 'invoice', sale.invoiceNo,
+      `إلغاء فاتورة ${sale.invoiceNo} بمبلغ ${sale.total} — ${reason.trim()}`, userName, userId, sale.total);
+    this.commit({ ...st, batches, sales: st.sales.map(x => x.id === saleId ? voided : x), audit: [aud, ...st.audit] });
+    return voided;
+  }
+
+  /** تراجع عن الإلغاء (يرجّع الفاتورة ويخصم الكميات تاني) */
+  unvoidSale(saleId: string, userName: string, userId: string): Sale {
+    const st = this.state();
+    const sale = st.sales.find(s => s.id === saleId);
+    if (!sale) throw new Error('الفاتورة غير موجودة');
+    if (!sale.voided) throw new Error('الفاتورة مش ملغاة');
+    const batches = st.batches.map(b => ({ ...b }));
+    const lines = sale.lines.map(l => {
+      let left = l.qty;
+      const allocs: Array<{ batchId: string; qty: number }> = [];
+      const pool = batches
+        .filter(b => b.itemId === l.itemId && b.qty > 0 && daysUntil(b.expiry) >= 0)
+        .sort((a, b) => a.expiry.localeCompare(b.expiry));
+      for (const b of pool) {
+        if (left <= 0) break;
+        const take = Math.min(left, b.qty);
+        b.qty = round2(b.qty - take);
+        left = round2(left - take);
+        allocs.push({ batchId: b.id, qty: take });
+      }
+      if (left > 0) throw new Error(`مفيش رصيد كافي لاسترجاع «${l.name}» — سجّل توريد الأول`);
+      return { ...l, allocs, batchId: allocs[0]?.batchId ?? l.batchId };
+    });
+    const { voidReason, voidedBy, voidedAt, ...rest } = sale;
+    const restored: Sale = {
+      ...rest, lines, voided: false,
+      status: sale.returnedTotal >= sale.total ? 'returned' : (sale.returnedTotal > 0 ? 'partial' : 'completed'),
+    };
+    const aud = this.makeAudit('invoice.unvoid', 'invoice', sale.invoiceNo,
+      `تراجع عن إلغاء فاتورة ${sale.invoiceNo}`, userName, userId, sale.total);
+    this.commit({ ...st, batches, sales: st.sales.map(x => x.id === saleId ? restored : x), audit: [aud, ...st.audit] });
+    return restored;
+  }
+
+  // ---------- المرتجعات ----------
+  createReturn(
+    saleId: string,
+    reqLines: Array<{ itemId: string; qty: number }>,
+    reason: string,
+    userName: string,
+    opts?: { userId?: string; shiftId?: string; refundMethod?: ReturnDoc['refundMethod'] },
+  ): ReturnDoc {
+    const st = this.state();
+    const sale = st.sales.find(s => s.id === saleId);
+    if (!sale) throw new Error('الفاتورة غير موجودة');
+    if (sale.voided) throw new Error('الفاتورة ملغاة — اعمل استرجاع الإلغاء الأول');
+    if (!reqLines.length) throw new Error('اختر صنف واحد على الأقل');
+
+    const alreadyReturned = new Map<string, number>();
+    st.returns.filter(r => r.saleId === saleId).forEach(r => {
+      r.lines.forEach(l => alreadyReturned.set(l.itemId, (alreadyReturned.get(l.itemId) ?? 0) + l.qty));
+    });
+
+    const batches = st.batches.map(b => ({ ...b }));
+    const lines = reqLines.map(rl => {
+      const sold = sale.lines.filter(l => l.itemId === rl.itemId).reduce((a, l) => a + l.qty, 0);
+      const prev = alreadyReturned.get(rl.itemId) ?? 0;
+      const name = sale.lines.find(l => l.itemId === rl.itemId)?.name ?? 'الصنف';
+      if (rl.qty <= 0) throw new Error('الكمية يجب أن تكون أكبر من صفر');
+      if (prev >= sold) throw new Error(`«${name}» اترجع بالكامل من الفاتورة دي، مفيش كمية متبقية`);
+      if (rl.qty + prev > sold) throw new Error(`الكمية المتاحة للمرتجع من «${name}» هي ${sold - prev} فقط (اتباع ${sold} واترجع ${prev})`);
+      const line = sale.lines.find(l => l.itemId === rl.itemId)!;
+      // إرجاع الكمية لنفس الدفعة إن وُجدت
+      let batch = batches.find(b => b.id === line.batchId);
+      if (!batch) {
+        batch = {
+          id: uid('b-'),
+          itemId: rl.itemId,
+          batchNo: 'RET-' + sale.invoiceNo,
+          expiry: ymd(addDays(new Date(), 365)),
+          qty: 0,
+          buyPrice: line.cost,
+          createdAt: new Date().toISOString(),
+        };
+        batches.push(batch);
+      }
+      batch.qty += rl.qty;
+      const nowItem = this.item(rl.itemId);
+      return {
+        itemId: rl.itemId,
+        name: line.name,
+        batchId: batch.id,
+        qty: rl.qty,
+        price: line.price,
+        currentPrice: nowItem ? nowItem.sellPrice : undefined,
+      };
+    });
+
+    const total = lines.reduce((a, l) => a + l.qty * l.price, 0);
+    const doc: ReturnDoc = {
+      id: uid('ret-'),
+      saleId,
+      invoiceNo: sale.invoiceNo,
+      lines,
+      total,
+      reason: reason?.trim() || 'بدون سبب',
+      createdAt: new Date().toISOString(),
+      userName,
+      shiftId: opts?.shiftId,
+      refundMethod: opts?.refundMethod ?? 'cash',
+    };
+
+    const returnedTotal = sale.returnedTotal + total;
+    const sales = st.sales.map(s => s.id === saleId
+      ? { ...s, returnedTotal, status: (returnedTotal >= s.total ? 'returned' : 'partial') as Sale['status'] }
+      : s);
+
+    const aud = this.makeAudit('return', 'invoice', sale.invoiceNo,
+      `مرتجع ${total} من فاتورة ${sale.invoiceNo} — ${doc.reason}`, userName, opts?.userId ?? '', total);
+    this.commit({ ...st, batches, returns: [doc, ...st.returns], sales, audit: [aud, ...st.audit] });
+    return doc;
+  }
+
+  // ---------- المشتريات ----------
+  addPurchase(input: { supplierId: string; invoiceNo: string; lines: PurchaseLine[]; userName: string }): Purchase {
+    const st = this.state();
+    const supplier = st.suppliers.find(s => s.id === input.supplierId);
+    if (!supplier) throw new Error('اختر المورد');
+    if (!input.lines.length) throw new Error('أضف صنف واحد على الأقل');
+
+    const batches = st.batches.map(b => ({ ...b }));
+    for (const l of input.lines) {
+      if (l.qty <= 0) throw new Error('الكمية يجب أن تكون أكبر من صفر');
+      if (!l.expiry) throw new Error('تاريخ الانتهاء مطلوب');
+      const existing = batches.find(b => b.itemId === l.itemId && b.batchNo === l.batchNo && b.expiry === l.expiry);
+      if (existing) {
+        existing.qty += l.qty;
+        existing.buyPrice = l.buyPrice;
+      } else {
+        batches.push({
+          id: uid('b-'),
+          itemId: l.itemId,
+          batchNo: l.batchNo || 'P-' + uid(),
+          expiry: l.expiry,
+          qty: l.qty,
+          buyPrice: l.buyPrice,
+          supplierId: supplier.id,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      // تحديث سعر الشراء على الصنف
+      const items = st.items;
+      const item = items.find(i => i.id === l.itemId);
+      if (item) item.buyPrice = l.buyPrice;
+    }
+
+    const purchase: Purchase = {
+      id: uid('pur-'),
+      supplierId: supplier.id,
+      supplierName: supplier.name,
+      invoiceNo: input.invoiceNo?.trim() || 'PUR-' + uid(),
+      lines: input.lines.map(l => ({ ...l })),
+      total: input.lines.reduce((a, l) => a + l.qty * l.buyPrice, 0),
+      createdAt: new Date().toISOString(),
+      userName: input.userName,
+    };
+
+    this.commit({ ...st, batches, purchases: [purchase, ...st.purchases] });
+    return purchase;
+  }
+
+  // ---------- الموردين ----------
+  saveSupplier(s: Supplier) {
+    const suppliers = this.state().suppliers.slice();
+    const i = suppliers.findIndex(x => x.id === s.id);
+    if (i >= 0) suppliers[i] = { ...s };
+    else suppliers.unshift({ ...s, id: s.id || uid('sup-') });
+    this.patch({ suppliers });
+  }
+
+  deleteSupplier(id: string) {
+    this.patch({ suppliers: this.state().suppliers.filter(s => s.id !== id) });
+  }
+
+  // ---------- سجل الحركات ----------
+  private makeAudit(action: string, entity: string, entityRef: string, details: string, userName: string, userId: string, amount?: number): AuditEntry {
+    return {
+      id: uid('aud-'),
+      at: new Date().toISOString(),
+      userId: userId || '',
+      userName: userName || '—',
+      action, entity, entityRef, details,
+      amount: amount === undefined ? undefined : round2(amount),
+    };
+  }
+
+  /** تسجيل حركة حساسة (مين عمل إيه وامتى) */
+  log(input: { action: string; entity: string; entityRef: string; details: string; userName: string; userId?: string; amount?: number }) {
+    const e = this.makeAudit(input.action, input.entity, input.entityRef, input.details, input.userName, input.userId ?? '', input.amount);
+    this.patch({ audit: [e, ...this.state().audit] });
+  }
+
+  auditOf(action: string): AuditEntry[] {
+    return this.state().audit.filter(a => a.action === action);
+  }
+
+  // ---------- الورديات وتقفيل الدرج ----------
+  myOpenShift(userId: string): Shift | undefined {
+    return this.state().shifts.find(s => s.status === 'open' && s.userId === userId);
+  }
+
+  openShifts(): Shift[] {
+    return this.state().shifts.filter(s => s.status === 'open');
+  }
+
+  shift(id: string): Shift | undefined {
+    return this.state().shifts.find(s => s.id === id);
+  }
+
+  openShift(userId: string, userName: string, openingFloat: number): Shift {
+    const st = this.state();
+    if (this.myOpenShift(userId)) throw new Error('عندك وردية مفتوحة بالفعل — اقفلها الأول');
+    if (!(openingFloat >= 0)) throw new Error('اكتب مبلغ بداية الدرج (ممكن يكون صفر)');
+    const shift: Shift = {
+      id: uid('shf-'),
+      userId, userName,
+      openedAt: new Date().toISOString(),
+      openingFloat: round2(openingFloat),
+      status: 'open',
+    };
+    const aud = this.makeAudit('shift.open', 'shift', shift.id,
+      `فتح وردية — بداية الدرج ${round2(openingFloat)}`, userName, userId);
+    this.commit({ ...st, shifts: [shift, ...st.shifts], audit: [aud, ...st.audit] });
+    return shift;
+  }
+
+  shiftSales(shiftId: string): Sale[] {
+    return this.state().sales.filter(s => s.shiftId === shiftId && !s.voided);
+  }
+
+  shiftSummary(shift: Shift) {
+    const sales = this.shiftSales(shift.id);
+    const returns = this.state().returns.filter(r => r.shiftId === shift.id);
+    const pays = this.state().customerPayments.filter(p => p.shiftId === shift.id);
+    let cash = 0, card = 0, wallet = 0;
+    for (const s of sales) {
+      const m = this.methodTotals(s);
+      cash += m['cash'] ?? 0;
+      card += m['card'] ?? 0;
+      wallet += m['wallet'] ?? 0;
+    }
+    const credit = round2(sales.reduce((a, s) => a + Math.max(0, round2(s.total - s.paid - s.returnedTotal)), 0));
+    const returnsTotal = round2(returns.reduce((a, r) => a + r.total, 0));
+    const cashReturns = round2(returns.filter(r => (r.refundMethod ?? 'cash') === 'cash').reduce((a, r) => a + r.total, 0));
+    const cashPayments = round2(pays.filter(p => p.method === 'cash').reduce((a, p) => a + p.amount, 0));
+    const otherPayments = round2(pays.filter(p => p.method !== 'cash').reduce((a, p) => a + p.amount, 0));
+    const expectedCash = round2(shift.openingFloat + cash - cashReturns + cashPayments);
+    return {
+      count: sales.length,
+      total: round2(sales.reduce((a, s) => a + s.total, 0)),
+      cash: round2(cash), card: round2(card), wallet: round2(wallet), credit,
+      returnsTotal, cashReturns, cashPayments, otherPayments, expectedCash,
+    };
+  }
+
+  closeShift(shiftId: string, countedCash: number, note: string, closedByName: string, closedById: string): Shift {
+    const st = this.state();
+    const shift = st.shifts.find(s => s.id === shiftId);
+    if (!shift) throw new Error('الوردية غير موجودة');
+    if (shift.status !== 'open') throw new Error('الوردية مقفولة بالفعل');
+    if (!(countedCash >= 0)) throw new Error('اكتب المبلغ المعدود في الدرج');
+    const sum = this.shiftSummary(shift);
+    const difference = round2(countedCash - sum.expectedCash);
+    const closed: Shift = {
+      ...shift,
+      status: 'closed',
+      closedAt: new Date().toISOString(),
+      countedCash: round2(countedCash),
+      expectedCash: sum.expectedCash,
+      difference,
+      closedByName,
+      note: note?.trim() || undefined,
+    };
+    const aud = this.makeAudit('shift.close', 'shift', shift.id,
+      `تقفيل وردية ${shift.userName} — متوقع ${sum.expectedCash} / معدود ${round2(countedCash)} / فرق ${difference}`,
+      closedByName, closedById, difference);
+    this.commit({
+      ...st,
+      shifts: st.shifts.map(s => s.id === shiftId ? closed : s),
+      audit: [aud, ...st.audit],
+    });
+    return closed;
+  }
+
+  // ---------- النسخ الاحتياطي ----------
+  private backupRunning = false;
+
+  /** آخر نسخة ناجحة */
+  lastBackup(): BackupMeta | undefined {
+    return this.backups()[0];
+  }
+
+  /** كل بيانات النظام كنص واحد — ده اللي بيتحفظ وبيترجع */
+  private backupPayload(): string {
+    const st = this.state();
+    return JSON.stringify({
+      version: st.version,
+      seededAt: st.seededAt,
+      items: st.items,
+      batches: st.batches,
+      sales: st.sales,
+      returns: st.returns,
+      purchases: st.purchases,
+      suppliers: st.suppliers,
+      customers: st.customers,
+      customerPayments: st.customerPayments,
+      shifts: st.shifts,
+      audit: st.audit,
+      settings: st.settings,
+      invoiceSeq: st.invoiceSeq,
+    });
+  }
+
+  async createBackup(userName: string, userId: string, reason = 'نسخة يومية تلقائية'): Promise<BackupMeta> {
+    const payload = this.backupPayload();
+    const CHUNK = 600000;
+    const parts: string[] = [];
+    for (let i = 0; i < payload.length; i += CHUNK) parts.push(payload.slice(i, i + CHUNK));
+    const at = new Date().toISOString();
+    const id = 'bk-' + at.replace(/[-:T.]/g, '').slice(0, 14);
+    const counts: Record<string, number> = {
+      items: this.state().items.length,
+      batches: this.state().batches.length,
+      sales: this.state().sales.length,
+      returns: this.state().returns.length,
+      purchases: this.state().purchases.length,
+      customers: this.state().customers.length,
+      shifts: this.state().shifts.length,
+      audit: this.state().audit.length,
+    };
+    const meta: BackupMeta = { id, at, by: userName, userId, reason, parts: parts.length, sizeBytes: payload.length, counts };
+
+    // بنحفظ النسخ كوثائق في مجموعة settings (الأدمن فقط اللي يكتب فيها حسب القواعد المنشورة)
+    const batch = writeBatch(fbDb);
+    parts.forEach((data, i) => {
+      batch.set(doc(fbDb, 'settings', `${id}-p${i}`), { kind: 'backupPart', backupId: id, seq: i, data });
+    });
+    batch.set(doc(fbDb, 'settings', id), { ...meta, kind: 'backup' });
+    await batch.commit();
+
+    const aud = this.makeAudit('backup.create', 'backup', id,
+      `نسخة احتياطية ${reason} — ${(payload.length / 1024).toFixed(0)} ك.ب و${counts['sales']} فاتورة`, userName, userId);
+    this.patch({ audit: [aud, ...this.state().audit] });
+    return meta;
+  }
+
+  /** نسخة يومية تلقائية: لو آخر نسخة أقدم من 20 ساعة */
+  async ensureDailyBackup(userName: string, userId: string): Promise<BackupMeta | null> {
+    if (!this.writable || this.backupRunning) return null;
+    const last = this.lastBackup();
+    if (last && Date.now() - Date.parse(last.at) < 20 * 3600 * 1000) return null;
+    this.backupRunning = true;
+    try {
+      return await this.createBackup(userName, userId, 'نسخة يومية تلقائية');
+    } catch (e) {
+      console.error('daily backup failed', e);
+      return null;
+    } finally {
+      this.backupRunning = false;
+    }
+  }
+
+  async backupPayloadOf(id: string): Promise<string> {
+    const snap = await getDocs(query(collection(fbDb, 'settings'), where('kind', '==', 'backupPart')));
+    const parts = snap.docs
+      .map(d => d.data() as { backupId?: string; seq: number; data: string })
+      .filter(d => d.backupId === id)
+      .sort((a, b) => a.seq - b.seq);
+    if (!parts.length) throw new Error('مفيش بيانات محفوظة في النسخة دي');
+    return parts.map(p => p.data).join('');
+  }
+
+  /** استعادة نسخة: بترجّع كل البيانات لحظة النسخة، وبتتسجل في سجل الحركات */
+  async restoreBackup(id: string, userName: string, userId: string): Promise<void> {
+    const raw = await this.backupPayloadOf(id);
+    const payload = JSON.parse(raw) as Partial<DbState>;
+    if (!Array.isArray(payload.items) || !Array.isArray(payload.sales)) {
+      throw new Error('النسخة تالفة أو مش نسخة نظام صالحة');
+    }
+    const meta = this.backups().find(b => b.id === id);
+    const next: DbState = {
+      ...this.state(),
+      version: payload.version ?? this.state().version,
+      seededAt: payload.seededAt ?? this.state().seededAt,
+      items: payload.items ?? [],
+      batches: payload.batches ?? [],
+      sales: payload.sales ?? [],
+      returns: payload.returns ?? [],
+      purchases: payload.purchases ?? [],
+      suppliers: payload.suppliers ?? [],
+      customers: payload.customers ?? [],
+      customerPayments: payload.customerPayments ?? [],
+      shifts: payload.shifts ?? [],
+      settings: payload.settings ?? this.state().settings,
+      invoiceSeq: payload.invoiceSeq ?? this.state().invoiceSeq,
+      // سجل الحركات للقراءة بس على السيرفر — مبنمسحوش ومبنعدلوش، بنضيف عليه حركة الاستعادة
+      audit: this.state().audit,
+    };
+    const aud = this.makeAudit('backup.restore', 'backup', id,
+      `استعادة نسخة احتياطية بتاريخ ${meta ? meta.at : id} — ${next.sales.length} فاتورة و${next.items.length} صنف`,
+      userName, userId);
+    next.audit = [aud, ...next.audit];
+    this.commit(next);
+    // تأكيد إن الكتابة نفذت فعلًا على السيرفر
+    if (this.syncError()) throw new Error('الاستعادة ما وصلتش للسيرفر: ' + this.syncError());
+  }
+
+  // ---------- المستخدمين ----------
+  saveUser(u: User) {
+    const users = this.state().users.slice();
+    const i = users.findIndex(x => x.id === u.id);
+    if (i >= 0) users[i] = { ...u };
+    else users.push({ ...u, id: u.id || uid('u-') });
+    this.patch({ users });
+  }
+
+  deleteUser(id: string) {
+    const users = this.state().users.filter(u => u.id !== id);
+    if (!users.some(u => u.role === 'admin')) throw new Error('لازم يفضل مدير واحد على الأقل');
+    this.patch({ users });
+  }
+
+  updateSettings(s: Settings) {
+    this.patch({ settings: { ...s } });
+  }
+
+  resetDemo() {
+    this.commit(buildSeed());
+  }
+
+  seedAgeDays(): number {
+    const d = new Date(this.state().seededAt);
+    return Math.floor((Date.now() - d.getTime()) / 86400000);
+  }
+
+  todayRange(): { from: string; to: string } {
+    return { from: todayISO() + 'T00:00:00', to: todayISO() + 'T23:59:59' };
+  }
+}
+
+export type { Role };

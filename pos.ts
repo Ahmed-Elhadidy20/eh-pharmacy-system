@@ -1,0 +1,567 @@
+import { Component, computed, ElementRef, inject, signal, ViewChild } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
+import { Auth } from '../core/auth';
+import { Db } from '../core/store';
+import { CartLine, Customer, Item, PayLine, PaymentMethod, Sale } from '../core/models';
+import { money, moneyShort, round2 } from '../core/util';
+import { Icon } from '../shared/icon';
+import { ReceiptView } from '../shared/receipt';
+import { Toast } from '../core/toast';
+
+@Component({
+  selector: 'app-pos',
+  imports: [FormsModule, RouterLink, Icon, ReceiptView],
+  template: `
+    <div class="pos">
+      @if (!myShift()) {
+        <div class="notice no-print" style="flex:1 1 100%;margin:0">
+          مفيش وردية مفتوحة على حسابك — البيع هيتم بس الدرج مش هيتحسب في التقفيل.
+          <a routerLink="/shifts" style="font-weight:800;text-decoration:underline">افتح وردية</a>
+        </div>
+      }
+      <section class="products card">
+        <div class="pos-search">
+          <div class="search-wrap">
+            <app-icon name="search" [size]="18" />
+            <input #searchInput
+              [(ngModel)]="query"
+              (keydown.enter)="onEnter()"
+              placeholder="امسح الباركود أو اكتب اسم الصنف / المادة الفعالة…"
+              autocomplete="off"
+              inputmode="search">
+            @if (query()) {
+              <button class="icon-btn" (click)="query.set('')" aria-label="مسح"><app-icon name="close" [size]="15" /></button>
+            }
+          </div>
+          <div class="cats">
+            <button class="chip" [class.active]="cat() === ''" (click)="cat.set('')">الكل</button>
+            @for (c of categories(); track c) {
+              <button class="chip" [class.active]="cat() === c" (click)="cat.set(c)">{{ c }}</button>
+            }
+          </div>
+        </div>
+
+        <div class="prod-grid">
+          @for (i of results(); track i.id) {
+            <button class="prod" [disabled]="sellable(i.id) <= 0 || !auth.can('sell')" (click)="add(i)">
+              <div class="prod-top">
+                <span class="prod-name">{{ i.tradeName }}</span>
+                @if (sellable(i.id) <= 0) {
+                  <span class="badge danger">منتهي الصلاحية</span>
+                } @else {
+                  <span class="badge" [class.warn]="sellable(i.id) <= i.minStock">{{ sellable(i.id) }} متاح</span>
+                }
+              </div>
+              <div class="tiny muted ellipsis">{{ i.scientificName }}</div>
+              <div class="row between" style="margin-top:auto">
+                <span class="prod-price num">{{ moneyShort(i.sellPrice) }}</span>
+                <span class="tiny muted">{{ i.unit }}</span>
+              </div>
+            </button>
+          } @empty {
+            <div class="empty" style="grid-column:1/-1">
+              <span class="big">🔍</span>
+              مفيش صنف بالاسم أو الباركود ده
+            </div>
+          }
+        </div>
+      </section>
+
+      <aside class="cart card" [class.open]="cartOpen()">
+        <div class="card-head">
+          <h3>السلة <span class="badge brand">{{ count() }}</span></h3>
+          <div class="row" style="gap:6px">
+            @if (cart().length) {
+              <button class="btn ghost xs" (click)="clear()">تفريغ</button>
+            }
+            <button class="icon-btn close-m" (click)="cartOpen.set(false)" aria-label="إغلاق"><app-icon name="close" [size]="16" /></button>
+          </div>
+        </div>
+
+        <div class="cart-lines">
+          @for (l of cart(); track l.itemId) {
+            <div class="cart-line">
+              <div class="grow">
+                <div class="small" style="font-weight:700">{{ nameOf(l.itemId) }}</div>
+                <div class="tiny muted num">{{ moneyShort(l.price) }} × {{ l.qty }} = {{ moneyShort(l.price * l.qty) }}</div>
+              </div>
+              <div class="qty">
+                <button class="icon-btn" (click)="dec(l.itemId)" aria-label="تقليل"><app-icon name="minus" [size]="14" /></button>
+                <input class="qty-input num" type="number" min="1" [ngModel]="l.qty" (ngModelChange)="setQty(l.itemId, $event)">
+                <button class="icon-btn" (click)="inc(l.itemId)" aria-label="زيادة"><app-icon name="plus" [size]="14" /></button>
+              </div>
+              <button class="icon-btn" style="color:#b91c1c" (click)="remove(l.itemId)" aria-label="حذف"><app-icon name="trash" [size]="15" /></button>
+            </div>
+          } @empty {
+            <div class="empty">
+              <span class="big">🛒</span>
+              ابدأ بمسح باركود أو اختيار صنف
+            </div>
+          }
+        </div>
+
+        <div class="cart-foot">
+          <div class="row between small">
+            <span class="muted">الإجمالي قبل الخصم</span>
+            <span class="num">{{ money(subtotal()) }}</span>
+          </div>
+          <div class="row between small" style="margin-top:6px">
+            <span class="muted">خصم</span>
+            <input class="disc-input num" type="number" min="0" [ngModel]="discount()" (ngModelChange)="discount.set(+$event || 0)">
+          </div>
+          <div class="row between total-row">
+            <span>الإجمالي</span>
+            <span class="num">{{ money(total()) }}</span>
+          </div>
+
+          <div class="pay-tabs">
+            @for (p of payments; track p.v) {
+              <button [class.active]="payment() === p.v && !split()" (click)="setMethod(p.v)">{{ p.t }}</button>
+            }
+          </div>
+          <button class="btn ghost xs block" style="margin-top:6px" (click)="toggleSplit()">
+            {{ split() ? 'رجوع لطريقة واحدة' : 'دفع مقسم — أكتر من طريقة' }}
+          </button>
+
+          @if (split()) {
+            <div class="split-box">
+              @for (r of rows(); track $index; let i = $index) {
+                <div class="row" style="gap:6px;margin-top:6px">
+                  <select style="width:104px" [ngModel]="r.method" (ngModelChange)="setRowMethod(i, $event)">
+                    <option value="cash">نقدي</option>
+                    <option value="card">بطاقة</option>
+                    <option value="wallet">محفظة</option>
+                  </select>
+                  <input class="num grow" type="number" min="0" [ngModel]="r.amount" (ngModelChange)="setRowAmount(i, $event)">
+                  <button class="icon-btn" (click)="removeRow(i)" aria-label="حذف"><app-icon name="trash" [size]="14" /></button>
+                </div>
+              }
+              <div class="row" style="gap:6px;margin-top:6px">
+                <button class="btn ghost xs grow" (click)="addRow()"><app-icon name="plus" [size]="14" /> طريقة تانية</button>
+                <button class="btn ghost xs" (click)="fillRemaining()">كمّل المتبقي</button>
+              </div>
+              <div class="row between small" style="margin-top:8px">
+                <span class="muted">المدفوع</span><b class="num">{{ money(tendered()) }}</b>
+              </div>
+            </div>
+          }
+
+          @if (payment() === 'cash' && !split()) {
+            <div class="row" style="margin-top:8px;gap:8px">
+              <div class="field grow">
+                <label class="tiny">المدفوع</label>
+                <input class="num" type="number" min="0" [ngModel]="paid()" (ngModelChange)="paid.set(+$event || 0)">
+              </div>
+              <div class="field" style="width:110px">
+                <label class="tiny">الباقي</label>
+                <div class="change num">{{ money(change()) }}</div>
+              </div>
+            </div>
+            <div class="quick-cash">
+              @for (v of quickCash(); track v) {
+                <button class="btn ghost xs" (click)="paid.set(v)">{{ v }}</button>
+              }
+            </div>
+          }
+
+          <div class="customer-box">
+            @if (selectedCustomer(); as c) {
+              <div class="cust-chip">
+                <div class="grow">
+                  <div class="small" style="font-weight:700">{{ c.name }}</div>
+                  <div class="tiny muted num">{{ c.phone || 'بدون رقم' }} — عليه {{ moneyShort(balanceOf(c.id)) }}</div>
+                </div>
+                <button class="icon-btn" (click)="clearCustomer()" aria-label="تغيير العميل"><app-icon name="close" [size]="14" /></button>
+              </div>
+            } @else {
+              <div class="cust-search">
+                <app-icon name="users" [size]="16" />
+                <input [ngModel]="customerQuery()" (ngModelChange)="customerQuery.set($event)"
+                  placeholder="ابحث عن عميل بالاسم أو التليفون (للآجل)">
+              </div>
+              @if (customerQuery().trim()) {
+                <div class="cust-list">
+                  @for (c of customerResults(); track c.id) {
+                    <button class="cust-item" (click)="pickCustomer(c)">
+                      <span>{{ c.name }}</span>
+                      <span class="tiny muted num">{{ c.phone }} — {{ moneyShort(balanceOf(c.id)) }}</span>
+                    </button>
+                  }
+                  <button class="cust-item new" (click)="createCustomer()">
+                    <app-icon name="plus" [size]="14" /> إضافة عميل جديد «{{ customerQuery().trim() }}»
+                  </button>
+                </div>
+              }
+            }
+          </div>
+
+          @if (payment() === 'credit' && !split()) {
+            <div class="field" style="margin-top:8px">
+              <label class="tiny">مدفوع مقدماً (اختياري)</label>
+              <input class="num" type="number" min="0" [ngModel]="advance()" (ngModelChange)="advance.set(+$event || 0)">
+            </div>
+          }
+          @if (dueOnCustomer() > 0) {
+            <div class="row between small" style="margin-top:8px">
+              <span class="muted">هيتسجل آجل على العميل</span>
+              <b class="num">{{ money(dueOnCustomer()) }}</b>
+            </div>
+          }
+
+          @if (!auth.can('sell')) {
+            <div class="notice">حساب العرض التجريبي للقراءة فقط — مش مسموح بالبيع.</div>
+          }
+          <button class="btn block" style="margin-top:10px;padding:13px" [disabled]="!cart().length || !auth.can('sell') || saving()" (click)="checkout()">
+            @if (saving()) { <span class="spin"></span> } @else {
+              <app-icon name="check" [size]="18" /> إتمام البيع — {{ money(total()) }}
+            }
+          </button>
+        </div>
+      </aside>
+
+      <button class="cart-fab no-print" (click)="cartOpen.set(true)">
+        <span>السلة ({{ count() }})</span>
+        <b class="num">{{ money(total()) }}</b>
+      </button>
+    </div>
+
+    @if (lastSale()) {
+      <div class="overlay" (click)="closeReceipt()">
+        <div class="modal narrow" (click)="$event.stopPropagation()">
+          <div class="modal-head">
+            <h3>تمت عملية البيع ✅</h3>
+            <button class="icon-btn" (click)="closeReceipt()"><app-icon name="close" [size]="16" /></button>
+          </div>
+          <div class="modal-body">
+            <app-receipt [sale]="lastSale()!" [settings]="settings()" />
+          </div>
+          <div class="modal-foot no-print">
+            <button class="btn" (click)="print()"><app-icon name="print" [size]="16" /> طباعة الإيصال</button>
+            <button class="btn ghost" (click)="closeReceipt()">فاتورة جديدة</button>
+          </div>
+        </div>
+      </div>
+    }
+  `,
+  styles: [`
+    .pos{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;width:100%}
+    .pos .products{flex:1 1 520px}
+    .pos .cart{flex:0 0 360px}
+    .pos>*{min-width:0}
+    .products{padding:14px;min-height:70vh;min-width:0;overflow:hidden;max-width:100%}
+    .pos-search{display:flex;flex-direction:column;gap:10px;margin-bottom:14px}
+    .search-wrap{display:flex;align-items:center;gap:8px;background:#f8fafa;border:1px solid #e2e8f0;border-radius:12px;padding:0 12px;color:#64748b}
+    .search-wrap input{border:none;background:transparent;padding:12px 0;font-size:15px}
+    .search-wrap input:focus{box-shadow:none}
+    .cats{display:flex;gap:6px;overflow:auto;padding-bottom:2px}
+    .chip{border:1px solid #e2e8f0;background:#fff;border-radius:999px;padding:5px 11px;font-size:12px;font-weight:600;color:#475569;cursor:pointer;white-space:nowrap}
+    .chip.active{background:#0f766e;border-color:#0f766e;color:#fff}
+    .prod-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+    .prod{display:flex;flex-direction:column;gap:4px;text-align:right;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:11px 12px;cursor:pointer;min-height:104px;font-family:inherit;transition:border-color .15s,transform .05s}
+    .prod:hover:not(:disabled){border-color:#14b8a6;box-shadow:0 6px 18px -12px rgba(15,118,110,.5)}
+    .prod:active:not(:disabled){transform:scale(.99)}
+    .prod:disabled{opacity:.55;cursor:not-allowed}
+    .prod-top{display:flex;justify-content:space-between;gap:6px;align-items:flex-start}
+    .prod-name{font-size:13px;font-weight:700;line-height:1.35}
+    .prod-price{font-size:15px;font-weight:800;color:#0f766e}
+    .ellipsis{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .cart{position:sticky;top:78px;display:flex;flex-direction:column;max-height:calc(100vh - 96px);min-width:0}
+    .cart-lines{overflow:auto;flex:1;padding:6px 12px;min-height:120px}
+    .cart-line{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:1px dashed #e8eef1}
+    .cart-line:last-child{border-bottom:none}
+    .qty{display:flex;align-items:center;gap:4px}
+    .qty .icon-btn{width:28px;height:28px}
+    .qty-input{width:44px;text-align:center;padding:4px 2px;font-weight:700}
+    .cart-foot{border-top:1px solid #e2e8f0;padding:12px}
+    .disc-input{width:110px;text-align:center;padding:6px 8px}
+    .total-row{font-size:19px;font-weight:800;margin-top:8px;padding-top:8px;border-top:1px dashed #e2e8f0}
+    .pay-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px}
+    .pay-tabs button{display:flex;align-items:center;justify-content:center;gap:5px;border:1px solid #e2e8f0;background:#fff;border-radius:10px;padding:8px 4px;font-size:12.5px;font-weight:700;color:#475569;cursor:pointer;font-family:inherit}
+    .pay-tabs button.active{background:#e6f5f3;border-color:#14b8a6;color:#0b5f59}
+    .change{background:#f8fafa;border:1px solid #e2e8f0;border-radius:10px;padding:10px 8px;text-align:center;font-weight:800;font-size:13px}
+    .quick-cash{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+    .customer-box{position:relative;margin-top:8px}
+    .cust-search{display:flex;align-items:center;gap:6px;border:1px solid #e2e8f0;border-radius:10px;padding:0 10px;color:#64748b;background:#f8fafa}
+    .cust-search input{border:none;background:transparent;padding:9px 0;font-size:13px}
+    .cust-search input:focus{box-shadow:none}
+    .cust-list{position:absolute;inset-inline:0;top:calc(100% + 4px);background:#fff;border:1px solid #e2e8f0;border-radius:12px;box-shadow:0 12px 28px -12px rgba(15,23,42,.35);z-index:20;max-height:220px;overflow:auto}
+    .cust-item{display:flex;flex-direction:column;gap:2px;width:100%;text-align:right;background:#fff;border:none;border-bottom:1px solid #f1f5f9;padding:9px 12px;font-family:inherit;font-size:13px;cursor:pointer}
+    .cust-item:hover{background:#f0fbf9}
+    .cust-item.new{color:#0f766e;font-weight:700;border-bottom:none;flex-direction:row;align-items:center;gap:6px}
+    .cust-chip{display:flex;align-items:center;gap:8px;background:#e6f5f3;border:1px solid #bfe6e2;border-radius:12px;padding:8px 10px}
+    .notice{background:#fef3c7;color:#92400e;border:1px solid #fde68a;border-radius:10px;padding:8px 10px;font-size:12.5px;margin-top:8px}
+    .cart-fab{display:none}
+    .close-m{display:none}
+    @media(max-width:1100px){
+      .pos .products{flex:1 1 100%}
+      .cart{position:fixed;inset:0;z-index:70;border-radius:0;max-height:100vh;margin:0;transform:translateY(102%);transition:transform .22s ease}
+      .cart.open{transform:none}
+      .close-m{display:inline-flex}
+      .cart-fab{display:flex;position:fixed;bottom:74px;inset-inline:12px;z-index:45;align-items:center;justify-content:space-between;background:#0f766e;color:#fff;border:none;border-radius:14px;padding:12px 16px;font-weight:800;font-family:inherit;font-size:14px;box-shadow:0 12px 26px -10px rgba(15,118,110,.9)}
+    }
+    @media(max-width:560px){.prod-grid{grid-template-columns:1fr 1fr}.prod{min-height:98px}.prod-name{font-size:12.5px}}
+  `],
+})
+export class PosPage {
+  private db = inject(Db);
+  auth = inject(Auth);
+  private toast = inject(Toast);
+
+  @ViewChild('searchInput') searchInput?: ElementRef<HTMLInputElement>;
+
+  money = money;
+  moneyShort = moneyShort;
+
+  query = signal('');
+  cat = signal('');
+  cart = signal<CartLine[]>([]);
+  discount = signal(0);
+  payment = signal<PaymentMethod>('cash');
+  paid = signal(0);
+  customerQuery = signal('');
+  selectedCustomer = signal<Customer | null>(null);
+  advance = signal(0);
+  split = signal(false);
+  rows = signal<PayLine[]>([{ method: 'cash', amount: 0 }]);
+  saving = signal(false);
+  cartOpen = signal(false);
+  lastSale = signal<Sale | null>(null);
+
+  settings = this.db.settings;
+
+  payments: Array<{ v: PaymentMethod; t: string }> = [
+    { v: 'cash', t: 'نقدي' },
+    { v: 'card', t: 'بطاقة' },
+    { v: 'wallet', t: 'محفظة' },
+    { v: 'credit', t: 'آجل' },
+  ];
+
+  categories = computed(() => [...new Set(this.db.items().filter(i => i.active).map(i => i.category))].sort());
+
+  results = computed<Item[]>(() => {
+    const q = this.query().trim().toLowerCase();
+    return this.db.items()
+      .filter(i => i.active)
+      .filter(i => !this.cat() || i.category === this.cat())
+      .filter(i => !q || i.tradeName.toLowerCase().includes(q) || i.scientificName.toLowerCase().includes(q) || i.barcode.includes(q) || i.category.toLowerCase().includes(q))
+      .slice(0, 60);
+  });
+
+  subtotal = computed(() => this.cart().reduce((a, l) => a + l.qty * l.price, 0));
+  total = computed(() => Math.max(0, this.subtotal() - Math.min(this.discount(), this.subtotal())));
+  count = computed(() => this.cart().reduce((a, l) => a + l.qty, 0));
+  myShift = computed(() => this.db.myOpenShift(this.auth.user()?.id ?? ''));
+
+  /** المبلغ اللي اتدفع فعلاً بغض النظر عن الطريقة */
+  tendered = computed(() => {
+    if (this.split()) return round2(this.rows().reduce((a, r) => a + (+r.amount || 0), 0));
+    if (this.payment() === 'credit') return round2(Math.min(this.advance(), this.total()));
+    if (this.payment() === 'cash') return round2(this.paid() || this.total());
+    return this.total();
+  });
+  dueOnCustomer = computed(() => round2(Math.max(0, this.total() - this.tendered())));
+  change = computed(() => round2(Math.max(0, this.tendered() - this.total())));
+
+  setMethod(m: PaymentMethod) {
+    this.payment.set(m);
+    if (m !== 'credit') this.advance.set(0);
+  }
+
+  toggleSplit() {
+    const on = !this.split();
+    this.split.set(on);
+    if (on) {
+      const first = this.rows();
+      if (!first.length || !first.some(r => r.amount > 0)) {
+        this.rows.set([{ method: this.payment() === 'credit' ? 'cash' : this.payment() as PayLine['method'], amount: this.total() }]);
+      }
+      this.payment.set('cash');
+    }
+  }
+
+  addRow() { this.rows.set([...this.rows(), { method: 'cash', amount: 0 }]); }
+  removeRow(i: number) { this.rows.set(this.rows().filter((_, idx) => idx !== i)); }
+  setRowMethod(i: number, m: string) {
+    this.rows.set(this.rows().map((r, idx) => idx === i ? { ...r, method: m as PayLine['method'] } : r));
+  }
+  setRowAmount(i: number, v: number) {
+    this.rows.set(this.rows().map((r, idx) => idx === i ? { ...r, amount: +v || 0 } : r));
+  }
+  fillRemaining() {
+    const rest = this.dueOnCustomer();
+    if (rest <= 0) return;
+    const rows = this.rows();
+    if (!rows.length) { this.rows.set([{ method: 'cash', amount: rest }]); return; }
+    this.rows.set(rows.map((r, i) => i === rows.length - 1 ? { ...r, amount: round2(r.amount + rest) } : r));
+  }
+
+  customerResults = computed(() => {
+    const q = this.customerQuery().trim().toLowerCase();
+    if (!q) return [];
+    return this.db.customers()
+      .filter(c => c.active && (c.name.toLowerCase().includes(q) || c.phone.includes(q)))
+      .slice(0, 6);
+  });
+
+
+  balanceOf(id: string) { return this.db.balanceOf(id); }
+
+  pickCustomer(c: Customer) {
+    this.selectedCustomer.set(c);
+    this.customerQuery.set('');
+    this.payment.set('credit');
+  }
+
+  clearCustomer() {
+    this.selectedCustomer.set(null);
+    if (this.payment() === 'credit') this.payment.set('cash');
+    this.advance.set(0);
+  }
+
+  createCustomer() {
+    const name = this.customerQuery().trim();
+    if (!name) return;
+    const phoneMatch = name.match(/0?1\d{9}/);
+    const c: Customer = {
+      id: 'cus-' + Date.now().toString(36),
+      name: phoneMatch ? name.replace(phoneMatch[0], '').trim() || 'عميل جديد' : name,
+      phone: phoneMatch ? phoneMatch[0] : '',
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    this.db.saveCustomer(c);
+    this.pickCustomer(c);
+    this.toast.show(`تم إنشاء العميل «${c.name}»`, 'ok');
+  }
+
+  quickCash = computed(() => {
+    const t = this.total();
+    if (!t) return [];
+    const opts = [Math.ceil(t / 10) * 10, Math.ceil(t / 50) * 50, Math.ceil(t / 100) * 100];
+    return [...new Set(opts)].filter(v => v > t).slice(0, 3);
+  });
+
+  stock(id: string) { return this.db.stockOf(id); }
+  sellable(id: string) { return this.db.sellableStockOf(id); }
+  expiredQty(id: string) { return this.db.expiredStockOf(id); }
+  nameOf(id: string) { return this.db.item(id)?.tradeName ?? id; }
+
+  onEnter() {
+    const q = this.query().trim();
+    if (!q) return;
+    const exact = this.db.items().find(i => i.barcode === q && i.active);
+    const target = exact ?? this.results()[0];
+    if (target) {
+      this.add(target);
+      this.query.set('');
+    } else {
+      this.toast.show('مفيش صنف بالباركود أو الاسم ده', 'err');
+    }
+  }
+
+  add(i: Item) {
+    if (!this.auth.can('sell')) return;
+    if (this.sellable(i.id) <= 0) {
+      const exp = this.expiredQty(i.id);
+      this.toast.show(exp > 0 ? `«${i.tradeName}» منتهي الصلاحية (${exp} علبة) — ممنوع البيع` : `«${i.tradeName}» خلص من المخزون`, 'err');
+      return;
+    }
+    const cur = this.cart();
+    const found = cur.find(l => l.itemId === i.id);
+    if (found) {
+      if (found.qty + 1 > this.sellable(i.id)) { this.toast.show(`المتاح الصالح من «${i.tradeName}» ${this.sellable(i.id)} بس`, 'err'); return; }
+      this.cart.set(cur.map(l => l.itemId === i.id ? { ...l, qty: l.qty + 1 } : l));
+    } else {
+      this.cart.set([...cur, { itemId: i.id, qty: 1, price: i.sellPrice, discount: 0 }]);
+    }
+  }
+
+  inc(id: string) {
+    const cur = this.cart();
+    const l = cur.find(x => x.itemId === id);
+    if (!l) return;
+    if (l.qty + 1 > this.sellable(id)) { this.toast.show('الكمية الصالحة المتاحة أقل من كده', 'err'); return; }
+    this.cart.set(cur.map(x => x.itemId === id ? { ...x, qty: x.qty + 1 } : x));
+  }
+
+  dec(id: string) {
+    const cur = this.cart();
+    this.cart.set(cur.flatMap(x => x.itemId === id ? (x.qty <= 1 ? [] : [{ ...x, qty: x.qty - 1 }]) : [x]));
+  }
+
+  setQty(id: string, v: number) {
+    const q = Math.max(1, Math.min(Number(v) || 1, this.sellable(id)));
+    this.cart.set(this.cart().map(x => x.itemId === id ? { ...x, qty: q } : x));
+  }
+
+  remove(id: string) { this.cart.set(this.cart().filter(x => x.itemId !== id)); }
+
+  clear() {
+    this.cart.set([]);
+    this.discount.set(0);
+    this.paid.set(0);
+    this.advance.set(0);
+    this.selectedCustomer.set(null);
+    this.customerQuery.set('');
+    this.split.set(false);
+    this.rows.set([{ method: 'cash', amount: 0 }]);
+    this.payment.set('cash');
+  }
+
+  async checkout() {
+    if (!this.cart().length || !this.auth.can('sell')) return;
+    const u = this.auth.user();
+    if (!u) return;
+    if (this.payment() === 'cash' && !this.split() && this.paid() > 0 && this.paid() < this.total() && !this.selectedCustomer()) {
+      this.toast.show('المدفوع أقل من الإجمالي — اختار عميل لو الباقي آجل', 'err');
+      return;
+    }
+    if (this.dueOnCustomer() > 0 && !this.selectedCustomer()) {
+      this.toast.show('المتبقي لازم يكون آجل على عميل مسجل — اختر عميل أو كمّل الدفع', 'err');
+      return;
+    }
+    if (this.split() && !this.rows().some(r => r.amount > 0)) {
+      this.toast.show('اكتب مبلغ في صف واحد على الأقل', 'err');
+      return;
+    }
+
+    const payments: PayLine[] = this.split()
+      ? this.rows().filter(r => r.amount > 0).map(r => ({ method: r.method, amount: round2(r.amount) }))
+      : this.payment() === 'credit'
+        ? (this.advance() > 0 ? [{ method: 'cash' as const, amount: round2(Math.min(this.advance(), this.total())) }] : [])
+        : [{
+            method: this.payment() as PayLine['method'],
+            amount: this.payment() === 'cash' ? round2(this.paid() || this.total()) : this.total(),
+          }];
+
+    this.saving.set(true);
+    try {
+      const sale = await this.db.sell({
+        lines: this.cart(),
+        discount: this.discount(),
+        payments,
+        customerName: this.selectedCustomer()?.name || this.customerQuery(),
+        customerId: this.selectedCustomer()?.id,
+        shiftId: this.myShift()?.id,
+        userId: u.id,
+        userName: u.name,
+      });
+      this.lastSale.set(sale);
+      this.cartOpen.set(false);
+      this.clear();
+      this.toast.show(`تم حفظ الفاتورة ${sale.invoiceNo}`, 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  print() { window.print(); }
+
+  closeReceipt() {
+    this.lastSale.set(null);
+    setTimeout(() => this.searchInput?.nativeElement.focus(), 50);
+  }
+}

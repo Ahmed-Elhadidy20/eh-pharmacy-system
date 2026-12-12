@@ -1,0 +1,342 @@
+import { Component, computed, inject, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
+import { Auth } from '../core/auth';
+import { Db } from '../core/store';
+import { Item } from '../core/models';
+import { daysUntil, downloadCsv, fmtDate, money, moneyShort, uid } from '../core/util';
+import { Icon } from '../shared/icon';
+import { Toast } from '../core/toast';
+
+const BLANK: Item = {
+  id: '', tradeName: '', scientificName: '', barcode: '', category: '', unit: 'علبة',
+  sellPrice: 0, buyPrice: 0, minStock: 5, active: true, notes: '',
+};
+
+@Component({
+  selector: 'app-items',
+  imports: [FormsModule, RouterLink, Icon],
+  template: `
+    <div class="stack">
+      <div class="row between wrap">
+        <div>
+          <h1>الأصناف والمخزون</h1>
+          <p class="muted small">
+            {{ list().length }} صنف{{ list().length !== items().length ? ' (من أصل ' + items().length + ')' : '' }}
+            — إجمالي {{ listUnits() }} وحدة في المخزون
+          </p>
+        </div>
+        <div class="row">
+          @if (auth.can('profit')) {
+            <button class="btn ghost sm" (click)="exportCsv()"><app-icon name="download" [size]="15" /> تصدير Excel</button>
+          }
+          @if (auth.can('items.edit')) {
+            <button class="btn" (click)="openNew()"><app-icon name="plus" [size]="16" /> صنف جديد</button>
+          }
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="search-wrap">
+            <app-icon name="search" [size]="17" />
+            <input [ngModel]="query()" (ngModelChange)="query.set($event)" placeholder="ابحث بالاسم التجاري أو المادة الفعالة أو الباركود">
+          </div>
+          <div class="row wrap" style="gap:8px">
+            <select style="width:auto" [ngModel]="cat()" (ngModelChange)="cat.set($event)">
+              <option value="">كل التصنيفات</option>
+              @for (c of categories(); track c) { <option [value]="c">{{ c }}</option> }
+            </select>
+            <select style="width:auto" [ngModel]="filter()" (ngModelChange)="filter.set($event)">
+              <option value="all">كل الأصناف</option>
+              <option value="low">تحت الحد الأدنى</option>
+              <option value="out">خلص من المخزون</option>
+              <option value="expiring">قرب ينتهي</option>
+              <option value="inactive">أصناف موقوفة</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>الصنف</th>
+                <th>الباركود</th>
+                <th>التصنيف</th>
+                <th>سعر البيع</th>
+                @if (auth.can('profit')) { <th>سعر الشراء</th> }
+                <th>المخزون</th>
+                <th>أقرب انتهاء</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (i of list(); track i.id) {
+                <tr [style.opacity]="i.active ? 1 : .55">
+                  <td>
+                    <div style="font-weight:700">{{ i.tradeName }}</div>
+                    <div class="tiny muted">{{ i.scientificName }}</div>
+                  </td>
+                  <td class="num tiny">{{ i.barcode }}</td>
+                  <td><span class="badge">{{ i.category }}</span></td>
+                  <td class="num" style="font-weight:700">{{ moneyShort(i.sellPrice) }}</td>
+                  @if (auth.can('profit')) { <td class="num muted">{{ moneyShort(i.buyPrice) }}</td> }
+                  <td>
+                    <span class="badge" [class.danger]="stock(i.id) <= 0" [class.warn]="stock(i.id) > 0 && stock(i.id) <= i.minStock" [class.ok]="stock(i.id) > i.minStock">
+                      {{ stock(i.id) }} {{ i.unit }}
+                    </span>
+                  </td>
+                  <td class="tiny">
+                    @if (nearestExpiry(i.id)) {
+                      <span [class]="daysUntil(nearestExpiry(i.id)!) < 0 ? 'badge danger' : (daysUntil(nearestExpiry(i.id)!) <= 90 ? 'badge warn' : '')">
+                        {{ date(nearestExpiry(i.id)!) }}
+                      </span>
+                    } @else { <span class="muted">—</span> }
+                  </td>
+                  <td class="nowrap">
+                    <button class="icon-btn" (click)="openBatches(i)" title="الدفعات"><app-icon name="box" [size]="15" /></button>
+                    @if (auth.can('items.edit')) {
+                      <button class="icon-btn" (click)="openEdit(i)" title="تعديل"><app-icon name="edit" [size]="15" /></button>
+                    }
+                    @if (auth.can('items.delete')) {
+                      @if (i.active) {
+                        <button class="icon-btn" style="color:#b91c1c" (click)="remove(i)" title="إيقاف الصنف"><app-icon name="trash" [size]="15" /></button>
+                      } @else {
+                        <button class="icon-btn" style="color:#15803d" (click)="restore(i)" title="إرجاع الصنف"><app-icon name="check" [size]="15" /></button>
+                      }
+                    }
+                  </td>
+                </tr>
+              } @empty {
+                <tr><td colspan="8"><div class="empty"><span class="big">📦</span> مفيش أصناف مطابقة</div></td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    @if (editing()) {
+      <div class="overlay" (click)="editing.set(null)">
+        <div class="modal" (click)="$event.stopPropagation()">
+          <div class="modal-head">
+            <h3>{{ form.id ? 'تعديل صنف' : 'صنف جديد' }}</h3>
+            <button class="icon-btn" (click)="editing.set(null)"><app-icon name="close" [size]="16" /></button>
+          </div>
+          <div class="modal-body">
+            <div class="form-grid">
+              <div class="field full">
+                <label>الاسم التجاري *</label>
+                <input [(ngModel)]="form.tradeName" placeholder="مثال: بنادول إكسترا 24 قرص">
+              </div>
+              <div class="field full">
+                <label>المادة الفعالة</label>
+                <input [(ngModel)]="form.scientificName" placeholder="مثال: باراسيتامول + كافيين">
+              </div>
+              <div class="field">
+                <label>الباركود</label>
+                <div class="row" style="gap:6px">
+                  <input [(ngModel)]="form.barcode" placeholder="6221xxxxxxxxx">
+                  <button class="btn ghost sm" type="button" (click)="genBarcode()">توليد</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>التصنيف</label>
+                <input [(ngModel)]="form.category" list="cats" placeholder="مسكنات، مضادات حيوية…">
+                <datalist id="cats">
+                  @for (c of categories(); track c) { <option [value]="c"></option> }
+                </datalist>
+              </div>
+              <div class="field">
+                <label>الوحدة</label>
+                <select [(ngModel)]="form.unit">
+                  @for (u of units; track u) { <option [value]="u">{{ u }}</option> }
+                </select>
+              </div>
+              <div class="field">
+                <label>الحد الأدنى للمخزون</label>
+                <input type="number" min="0" [(ngModel)]="form.minStock">
+              </div>
+              <div class="field">
+                <label>سعر البيع (ج.م) *</label>
+                <input type="number" min="0" step="0.5" [(ngModel)]="form.sellPrice">
+              </div>
+              <div class="field">
+                <label>سعر الشراء (ج.م)</label>
+                <input type="number" min="0" step="0.5" [(ngModel)]="form.buyPrice">
+              </div>
+              <div class="field full">
+                <label>ملاحظات</label>
+                <input [(ngModel)]="form.notes" placeholder="اختياري">
+              </div>
+            </div>
+            @if (form.sellPrice && form.buyPrice) {
+              <div class="tiny muted" style="margin-top:10px">
+                هامش الربح: {{ moneyShort(form.sellPrice - form.buyPrice) }}
+                ({{ ((form.sellPrice - form.buyPrice) / form.sellPrice * 100).toFixed(0) }}%)
+              </div>
+            }
+          </div>
+          <div class="modal-foot">
+            <button class="btn" (click)="save()">حفظ</button>
+            <button class="btn ghost" (click)="editing.set(null)">إلغاء</button>
+          </div>
+        </div>
+      </div>
+    }
+
+    @if (viewing(); as v) {
+      <div class="overlay" (click)="viewing.set(null)">
+        <div class="modal wide" (click)="$event.stopPropagation()">
+          <div class="modal-head">
+            <div>
+              <h3>{{ v.tradeName }}</h3>
+              <div class="tiny muted">{{ v.scientificName }} — {{ v.category }}</div>
+            </div>
+            <button class="icon-btn" (click)="viewing.set(null)"><app-icon name="close" [size]="16" /></button>
+          </div>
+          <div class="modal-body">
+            <div class="row wrap" style="gap:18px;margin-bottom:14px">
+              <div><div class="tiny muted">المخزون الحالي</div><b>{{ stock(v.id) }} {{ v.unit }}</b></div>
+              <div><div class="tiny muted">الحد الأدنى</div><b>{{ v.minStock }}</b></div>
+              <div><div class="tiny muted">سعر البيع</div><b>{{ money(v.sellPrice) }}</b></div>
+              @if (auth.can('profit')) {
+                <div><div class="tiny muted">سعر الشراء</div><b>{{ money(v.buyPrice) }}</b></div>
+              }
+              <div><div class="tiny muted">الباركود</div><b class="num">{{ v.barcode }}</b></div>
+            </div>
+            <table>
+              <thead><tr><th>رقم التشغيلة</th><th>تاريخ الانتهاء</th><th>الكمية</th>@if (auth.can('profit')) { <th>سعر الشراء</th> }<th>المورد</th></tr></thead>
+              <tbody>
+                @for (b of batches(v.id); track b.id) {
+                  <tr>
+                    <td class="num">{{ b.batchNo }}</td>
+                    <td>
+                      <span [class]="daysUntil(b.expiry) < 0 ? 'badge danger' : (daysUntil(b.expiry) <= 90 ? 'badge warn' : '')">{{ date(b.expiry) }}</span>
+                      @if (daysUntil(b.expiry) < 0) { <span class="tiny muted">منتهية</span> }
+                    </td>
+                    <td class="num">{{ b.qty }}</td>
+                    @if (auth.can('profit')) { <td class="num">{{ moneyShort(b.buyPrice) }}</td> }
+                    <td class="tiny">{{ supplierName(b.supplierId) }}</td>
+                  </tr>
+                } @empty {
+                  <tr><td colspan="5"><div class="empty">مفيش دفعات مسجلة للصنف ده</div></td></tr>
+                }
+              </tbody>
+            </table>
+          </div>
+          <div class="modal-foot">
+            @if (auth.can('purchases')) {
+              <a class="btn" routerLink="/purchases" (click)="viewing.set(null)"><app-icon name="truck" [size]="16" /> تسجيل توريد</a>
+            }
+            <button class="btn ghost" (click)="viewing.set(null)">إغلاق</button>
+          </div>
+        </div>
+      </div>
+    }
+  `,
+  styles: [`
+    .search-wrap{display:flex;align-items:center;gap:8px;background:#f8fafa;border:1px solid #e2e8f0;border-radius:11px;padding:0 10px;color:#64748b;min-width:260px;flex:1;max-width:420px}
+    .search-wrap input{border:none;background:transparent;padding:9px 0}
+    .search-wrap input:focus{box-shadow:none}
+    td .icon-btn{width:30px;height:30px;margin-inline-start:4px}
+  `],
+})
+export class ItemsPage {
+  private db = inject(Db);
+  auth = inject(Auth);
+  private toast = inject(Toast);
+
+  money = money;
+  moneyShort = moneyShort;
+  date = fmtDate;
+  daysUntil = daysUntil;
+
+  query = signal('');
+  cat = signal('');
+  filter = signal<'all' | 'low' | 'out' | 'expiring' | 'inactive'>('all');
+  editing = signal<Item | null>(null);
+  viewing = signal<Item | null>(null);
+  form: Item = { ...BLANK };
+
+  units = ['علبة', 'شريط', 'زجاجة', 'أنبوب', 'باكو', 'كيس', 'قطعة', 'بخاخ', 'أمبول'];
+
+  items = computed(() => this.db.items().filter(i => i.active));
+  categories = computed(() => [...new Set(this.db.items().map(i => i.category).filter(Boolean))].sort());
+  totalUnits = computed(() => this.items().reduce((a, i) => a + this.db.stockOf(i.id), 0));
+  listUnits = computed(() => this.list().reduce((a, i) => a + this.db.stockOf(i.id), 0));
+
+  list = computed(() => {
+    const q = this.query().trim().toLowerCase();
+    const f = this.filter();
+    const c = this.cat();
+    return this.db.items().filter(i => {
+      if (f === 'inactive') return !i.active;
+      if (!i.active) return false;
+      if (c && i.category !== c) return false;
+      if (q && !(i.tradeName.toLowerCase().includes(q) || i.scientificName.toLowerCase().includes(q) || i.barcode.includes(q) || i.category.toLowerCase().includes(q))) return false;
+      if (f === 'low') return this.db.stockOf(i.id) <= i.minStock && this.db.stockOf(i.id) > 0;
+      if (f === 'out') return this.db.stockOf(i.id) <= 0;
+      if (f === 'expiring') return this.db.batchesOf(i.id).some(b => b.qty > 0 && daysUntil(b.expiry) <= 90);
+      return true;
+    }).sort((a, b) => a.tradeName.localeCompare(b.tradeName, 'ar'));
+  });
+
+  stock(id: string) { return this.db.stockOf(id); }
+  batches(id: string) { return this.db.batchesOf(id); }
+  supplierName(id?: string) { return this.db.suppliers().find(s => s.id === id)?.name ?? '—'; }
+
+  nearestExpiry(id: string): string | null {
+    const bs = this.db.batchesOf(id).filter(b => b.qty > 0);
+    return bs.length ? bs[0].expiry : null;
+  }
+
+  openNew() {
+    this.form = { ...BLANK, id: '', category: this.cat() || '' };
+    this.editing.set(this.form);
+  }
+
+  openEdit(i: Item) {
+    this.form = { ...i };
+    this.editing.set(this.form);
+  }
+
+  openBatches(i: Item) { this.viewing.set(i); }
+
+  genBarcode() {
+    this.form.barcode = '622' + String(Math.floor(Math.random() * 1e10)).padStart(10, '0');
+  }
+
+  save() {
+    if (!this.form.tradeName.trim()) { this.toast.show('اكتب الاسم التجاري', 'err'); return; }
+    if (!this.form.sellPrice || this.form.sellPrice <= 0) { this.toast.show('سعر البيع مطلوب', 'err'); return; }
+    if (this.form.barcode && this.db.items().some(i => i.barcode === this.form.barcode && i.id !== this.form.id)) {
+      this.toast.show('الباركود مستخدم في صنف تاني', 'err');
+      return;
+    }
+    const item: Item = { ...this.form, id: this.form.id || uid('it-'), active: true };
+    this.db.saveItem(item);
+    this.editing.set(null);
+    this.toast.show('تم حفظ الصنف', 'ok');
+  }
+
+  remove(i: Item) {
+    if (!confirm(`إيقاف «${i.tradeName}»؟ مش هيظهر في الكاشير لكن تاريخه هيفضل محفوظ.`)) return;
+    this.db.deleteItem(i.id);
+    this.toast.show('تم إيقاف الصنف', 'ok');
+  }
+
+  restore(i: Item) {
+    this.db.restoreItem(i.id);
+    this.toast.show('تم إرجاع الصنف', 'ok');
+  }
+
+  exportCsv() {
+    const rows: (string | number)[][] = [
+      ['الصنف', 'المادة الفعالة', 'الباركود', 'التصنيف', 'الوحدة', 'سعر البيع', 'سعر الشراء', 'المخزون', 'الحد الأدنى'],
+      ...this.list().map(i => [i.tradeName, i.scientificName, i.barcode, i.category, i.unit, i.sellPrice, i.buyPrice, this.stock(i.id), i.minStock]),
+    ];
+    downloadCsv('الاصناف.csv', rows);
+  }
+}

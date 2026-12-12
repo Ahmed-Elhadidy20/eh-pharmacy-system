@@ -1,0 +1,385 @@
+import { Component, computed, inject, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { Auth } from '../core/auth';
+import { Db } from '../core/store';
+import { BackupMeta, Role, Settings, User } from '../core/models';
+import { fmtDateTime, roleLabel, uid } from '../core/util';
+import { Icon } from '../shared/icon';
+import { Toast } from '../core/toast';
+
+@Component({
+  selector: 'app-settings',
+  imports: [FormsModule, Icon],
+  template: `
+    <div class="stack">
+      <div>
+        <h1>الإعدادات والمستخدمين</h1>
+        <p class="muted small">بيانات الصيدلية، حسابات الفريق، وبيانات العرض التجريبي</p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>بيانات الصيدلية</h3>
+          @if (!editingStore()) {
+            <button class="btn ghost sm" (click)="startEditStore()"><app-icon name="edit" [size]="15" /> تعديل</button>
+          }
+        </div>
+        <div class="card-body">
+          @if (!editingStore()) {
+            <div class="info-grid">
+              <div><div class="tiny muted">اسم الصيدلية</div><b>{{ settings().storeName }}</b></div>
+              <div><div class="tiny muted">التليفون</div><b class="num">{{ settings().phone || '—' }}</b></div>
+              <div><div class="tiny muted">العنوان</div><b>{{ settings().address || '—' }}</b></div>
+              <div><div class="tiny muted">تنبيه الصلاحية قبل</div><b>{{ settings().expiryAlertDays }} يوم</b></div>
+              <div class="full"><div class="tiny muted">تذييل الإيصال</div><b>{{ settings().receiptFooter || '—' }}</b></div>
+            </div>
+          } @else {
+            <div class="form-grid">
+              <div class="field"><label>اسم الصيدلية</label><input [(ngModel)]="storeForm.storeName"></div>
+              <div class="field"><label>التليفون</label><input [(ngModel)]="storeForm.phone" inputmode="tel"></div>
+              <div class="field full"><label>العنوان</label><input [(ngModel)]="storeForm.address"></div>
+              <div class="field full"><label>تذييل الإيصال</label><input [(ngModel)]="storeForm.receiptFooter"></div>
+              <div class="field"><label>تنبيه الصلاحية قبل (أيام)</label><input type="number" min="7" [(ngModel)]="storeForm.expiryAlertDays"></div>
+            </div>
+            <div class="row" style="margin-top:14px">
+              <button class="btn" (click)="saveStore()">حفظ</button>
+              <button class="btn ghost" (click)="editingStore.set(false)">إلغاء</button>
+            </div>
+          }
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>المستخدمين والصلاحيات</h3>
+          <button class="btn sm" (click)="openNewUser()"><app-icon name="plus" [size]="15" /> مستخدم جديد</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>الاسم</th><th>اسم المستخدم</th><th>الدور</th><th>الحالة</th><th>ملاحظة</th><th></th></tr></thead>
+            <tbody>
+              @for (u of users(); track u.id) {
+                <tr>
+                  <td style="font-weight:600">{{ u.name }}</td>
+                  <td class="num tiny">{{ u.username }}</td>
+                  <td><span class="badge brand">{{ role(u.role) }}</span></td>
+                  <td>@if (u.active) { <span class="badge ok">نشط</span> } @else { <span class="badge">موقوف</span> }</td>
+                  <td class="tiny muted">{{ u.id === auth.user()?.id ? 'الحساب الحالي' : '—' }}</td>
+                  <td class="nowrap">
+                    <button class="icon-btn" (click)="openEditUser(u)" title="تعديل"><app-icon name="edit" [size]="15" /></button>
+                    @if (u.id === auth.user()?.id) {
+                      <button class="icon-btn" (click)="openPassword()" title="تغيير كلمة المرور"><app-icon name="shield" [size]="15" /></button>
+                    } @else {
+                      <button class="icon-btn" [style.color]="u.active ? '#b45309' : '#0f766e'" (click)="toggleActive(u)" [title]="u.active ? 'إيقاف الحساب' : 'تفعيل الحساب'">
+                        <app-icon [name]="u.active ? 'alert' : 'check'" [size]="15" />
+                      </button>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+        <div class="card-body" style="border-top:1px solid #e2e8f0">
+          <div class="perms small">
+            <div><b>مدير:</b> كل حاجة (إعدادات، مستخدمين، حذف أصناف، أرباح)</div>
+            <div><b>صيدلي:</b> بيع، مرتجعات، أصناف، مشتريات، موردين، تقارير وأرباح — من غير إعدادات</div>
+            <div><b>كاشير:</b> بيع ومرتجعات وفواتير وتنبيهات — من غير أسعار شراء أو أرباح</div>
+            <div><b>عرض تجريبي:</b> قراءة فقط لكل الشاشات</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>النسخ الاحتياطي والاستعادة</h3>
+          <span class="tiny muted">{{ backups().length }} نسخة محفوظة</span>
+        </div>
+        <div class="card-body stack">
+          <div class="row wrap" style="gap:10px;align-items:center">
+            <div class="grow small">
+              آخر نسخة ناجحة:
+              @if (lastBackup(); as lb) {
+                <b>{{ when(lb.at) }}</b> — {{ lb.by }} ({{ lb.reason }})
+                @if (backupStale()) { <span class="badge warn">أقدم من 24 ساعة</span> }
+              } @else {
+                <b>مفيش نسخة لسه</b>
+              }
+            </div>
+            <button class="btn sm" [disabled]="busy()" (click)="makeBackup()">
+              @if (busy()) { <span class="spin"></span> } @else { <app-icon name="download" [size]="15" /> }
+              نسخة احتياطية الآن
+            </button>
+            <button class="btn ghost sm" [disabled]="busy()" (click)="downloadBackup()">تنزيل نسخة (JSON)</button>
+          </div>
+
+          @if (backups().length) {
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>التاريخ</th><th>بواسطة</th><th>السبب</th><th>الحجم</th><th>فواتير</th><th>أصناف</th><th></th></tr></thead>
+                <tbody>
+                  @for (b of backups(); track b.id) {
+                    <tr>
+                      <td class="tiny">{{ when(b.at) }}</td>
+                      <td class="tiny">{{ b.by }}</td>
+                      <td class="tiny">{{ b.reason }}</td>
+                      <td class="tiny num">{{ (b.sizeBytes / 1024).toFixed(0) }} ك.ب</td>
+                      <td class="tiny num">{{ b.counts['sales'] ?? '—' }}</td>
+                      <td class="tiny num">{{ b.counts['items'] ?? '—' }}</td>
+                      <td><button class="btn ghost xs" [disabled]="busy()" (click)="restore(b)">استعادة</button></td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+
+          <div class="note small">
+            النسخة بتتحفظ على السيرفر تلقائيًا مرة كل 24 ساعة أول ما المدير يفتح النظام، وبتحتوي الأصناف والتشغيلات والفواتير
+            والمرتجعات والمشتريات والعملاء والورديات والإعدادات. الاستعادة بتسأل تأكيد وبتتسجل في سجل الحركات.
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3>بيانات العرض التجريبي</h3></div>
+        <div class="card-body stack">
+          <p class="small muted">
+            بيانات الديمو محفوظة على Firestore (مجموعات items / batches / invoices / returns / purchases …) وبتتقرأ من أي جهاز.
+            مفيش أي بيانات عميل حقيقي — كله بيانات تجريبية بأسعار مصرية.
+            آخر تحديث للبيانات: {{ seeded() }}
+          </p>
+          <div class="row wrap">
+
+          </div>
+          <div class="note small">
+            <b>ملاحظة أمنية:</b> الدخول بيتم على Firebase Auth، وقواعد Firestore بترفض أي قراءة أو كتابة من غير تسجيل دخول،
+            وبتحدد الكتابة حسب الدور المحفوظ في <code>users/{{ '{' }}uid{{ '}' }}</code>. حساب العرض (demo) قراءة فقط من السيرفر كمان مش من الواجهة بس.
+          </div>
+        </div>
+      </div>
+    </div>
+
+    @if (userForm(); as f) {
+      <div class="overlay" (click)="userForm.set(null)">
+        <div class="modal narrow" (click)="$event.stopPropagation()">
+          <div class="modal-head">
+            <h3>{{ f.id ? 'تعديل مستخدم' : 'مستخدم جديد' }}</h3>
+            <button class="icon-btn" (click)="userForm.set(null)"><app-icon name="close" [size]="16" /></button>
+          </div>
+          <div class="modal-body">
+            <div class="stack">
+              <div class="field"><label>الاسم</label><input [(ngModel)]="f.name" placeholder="اسم الموظف"></div>
+              <div class="field"><label>اسم المستخدم</label><input [(ngModel)]="f.username" [disabled]="!!f.id" placeholder="username"></div>
+              @if (!f.id) {
+                <div class="field"><label>كلمة المرور</label><input [(ngModel)]="f.password" placeholder="6 حروف على الأقل"></div>
+              }
+              <div class="field">
+                <label>الدور</label>
+                <select [(ngModel)]="f.role">
+                  <option value="admin">مدير</option>
+                  <option value="pharmacist">صيدلي</option>
+                  <option value="cashier">كاشير</option>
+                  <option value="viewer">عرض تجريبي (قراءة فقط)</option>
+                </select>
+              </div>
+              @if (f.id) {
+                <label class="row" style="gap:8px;font-weight:600"><input type="checkbox" style="width:auto" [(ngModel)]="f.active"> الحساب نشط</label>
+              }
+              <div class="tiny muted">
+                الحساب بيتعمل فعليًا في Firebase Auth مع مستند <code>users/{{ '{' }}uid{{ '}' }}</code> بالدور ده، والقواعد بتقرأ منه.
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" (click)="saveUser()" [disabled]="saving()">حفظ</button>
+            <button class="btn ghost" (click)="userForm.set(null)">إلغاء</button>
+          </div>
+        </div>
+      </div>
+    }
+
+    @if (pwForm(); as p) {
+      <div class="overlay" (click)="pwForm.set(null)">
+        <div class="modal narrow" (click)="$event.stopPropagation()">
+          <div class="modal-head">
+            <h3>تغيير كلمة المرور</h3>
+            <button class="icon-btn" (click)="pwForm.set(null)"><app-icon name="close" [size]="16" /></button>
+          </div>
+          <div class="modal-body">
+            <div class="stack">
+              <div class="field"><label>كلمة المرور الحالية</label><input type="password" [(ngModel)]="p.current" autocomplete="current-password"></div>
+              <div class="field"><label>كلمة المرور الجديدة</label><input type="password" [(ngModel)]="p.next" autocomplete="new-password" placeholder="6 حروف على الأقل"></div>
+              <div class="tiny muted">بيتغير في Firebase Auth مباشرة للحساب اللي داخل بيه دلوقتي.</div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" (click)="savePassword()" [disabled]="saving()">حفظ</button>
+            <button class="btn ghost" (click)="pwForm.set(null)">إلغاء</button>
+          </div>
+        </div>
+      </div>
+    }
+  `,
+  styles: [`
+    .info-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
+    .info-grid .full{grid-column:1/-1}
+    .perms{display:flex;flex-direction:column;gap:6px;color:#475569}
+    .note{background:#f0fbf9;border:1px solid #bfe6e2;border-radius:12px;padding:12px;color:#0b5f59}
+    td .icon-btn{width:30px;height:30px;margin-inline-start:4px}
+    @media(max-width:640px){.info-grid{grid-template-columns:1fr}}
+  `],
+})
+export class SettingsPage {
+  private db = inject(Db);
+  auth = inject(Auth);
+  private toast = inject(Toast);
+
+  role = roleLabel;
+  settings = this.db.settings;
+  users = this.db.users;
+  editingStore = signal(false);
+  storeForm: Settings = { ...this.db.settings() };
+  userForm = signal<User | null>(null);
+  pwForm = signal<{ current: string; next: string } | null>(null);
+  saving = signal(false);
+  busy = signal(false);
+  backups = this.db.backups;
+  when = fmtDateTime;
+
+  lastBackup = computed(() => this.db.lastBackup() ?? null);
+  backupStale = computed(() => {
+    const lb = this.lastBackup();
+    return !lb || Date.now() - Date.parse(lb.at) > 24 * 3600 * 1000;
+  });
+
+  async makeBackup() {
+    const u = this.auth.user();
+    if (!u || this.busy()) return;
+    this.busy.set(true);
+    try {
+      const meta = await this.db.createBackup(u.name, u.id, 'نسخة يدوية');
+      this.toast.show(`تم حفظ نسخة احتياطية (${(meta.sizeBytes / 1024).toFixed(0)} ك.ب)`, 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async downloadBackup() {
+    const u = this.auth.user();
+    if (!u || this.busy()) return;
+    this.busy.set(true);
+    try {
+      const meta = await this.db.createBackup(u.name, u.id, 'نسخة للتنزيل');
+      const payload = await this.db.backupPayloadOf(meta.id);
+      const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `eh-pharmacy-backup-${meta.id}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this.toast.show('تم تنزيل النسخة', 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async restore(b: BackupMeta) {
+    const u = this.auth.user();
+    if (!u || this.busy()) return;
+    const ok = confirm(`استعادة النسخة بتاريخ ${fmtDateTime(b.at)}؟ كل التعديلات اللي بعد التاريخ ده هتتشال.`);
+    if (!ok) return;
+    this.busy.set(true);
+    try {
+      await this.db.restoreBackup(b.id, u.name, u.id);
+      this.toast.show('تمت استعادة النسخة الاحتياطية', 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  seeded = computed(() => `${fmtDateTime(this.db.data().seededAt)} (${this.db.seedAgeDays()} يوم)`);
+
+  startEditStore() {
+    this.storeForm = { ...this.settings() };
+    this.editingStore.set(true);
+  }
+
+  saveStore() {
+    if (!this.storeForm.storeName.trim()) { this.toast.show('اسم الصيدلية مطلوب', 'err'); return; }
+    this.db.updateSettings({ ...this.storeForm, expiryAlertDays: Math.max(7, +this.storeForm.expiryAlertDays || 90) });
+    this.editingStore.set(false);
+    this.toast.show('تم حفظ بيانات الصيدلية', 'ok');
+  }
+
+  openNewUser() {
+    this.userForm.set({ id: '', name: '', username: '', password: '', role: 'cashier' as Role, active: true });
+  }
+
+  openEditUser(u: User) {
+    this.userForm.set({ ...u, password: '' });
+  }
+
+  openPassword() {
+    this.pwForm.set({ current: '', next: '' });
+  }
+
+  async saveUser() {
+    const f = this.userForm();
+    if (!f) return;
+    if (!f.name.trim()) { this.toast.show('الاسم مطلوب', 'err'); return; }
+    this.saving.set(true);
+    try {
+      if (!f.id) {
+        if (!f.username.trim()) { this.toast.show('اسم المستخدم مطلوب', 'err'); return; }
+        if (f.password.trim().length < 6) { this.toast.show('كلمة المرور لازم 6 حروف على الأقل', 'err'); return; }
+        if (this.db.users().some(u => (u.username || '').toLowerCase() === f.username.trim().toLowerCase())) {
+          this.toast.show('اسم المستخدم مستخدم بالفعل', 'err');
+          return;
+        }
+        const err = await this.auth.createUser({ username: f.username, name: f.name, role: f.role, password: f.password });
+        if (err) { this.toast.show(err, 'err'); return; }
+        this.toast.show('تم إنشاء المستخدم — يقدر يدخل بالباسورد اللي كتبته', 'ok');
+      } else {
+        const err = await this.auth.updateUserDoc(f.id, { name: f.name.trim(), role: f.role, active: f.active });
+        if (err) { this.toast.show(err, 'err'); return; }
+        this.toast.show('تم تحديث بيانات المستخدم', 'ok');
+      }
+      this.userForm.set(null);
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  async toggleActive(u: User) {
+    const next = !u.active;
+    if (!confirm(next ? `تفعيل حساب «${u.name}»؟` : `إيقاف حساب «${u.name}»؟ هيتقفل عليه الدخول فورًا.`)) return;
+    const err = await this.auth.updateUserDoc(u.id, { active: next });
+    this.toast.show(err || (next ? 'تم تفعيل الحساب' : 'تم إيقاف الحساب'), err ? 'err' : 'ok');
+  }
+
+  async savePassword() {
+    const p = this.pwForm();
+    if (!p) return;
+    if (p.next.trim().length < 6) { this.toast.show('كلمة المرور الجديدة لازم 6 حروف على الأقل', 'err'); return; }
+    this.saving.set(true);
+    const err = await this.auth.changeOwnPassword(p.current, p.next);
+    this.saving.set(false);
+    if (err) { this.toast.show(err, 'err'); return; }
+    this.pwForm.set(null);
+    this.toast.show('تم تغيير كلمة المرور', 'ok');
+  }
+
+  reset() {
+    if (!confirm('إعادة ضبط بيانات الديمو هتمسح كل التعديلات والبيانات المسجلة وترجع البيانات التجريبية الأصلية. متأكد؟')) return;
+    this.db.resetDemo();
+    this.toast.show('تم إرجاع بيانات الديمو الأصلية', 'ok');
+  }
+}

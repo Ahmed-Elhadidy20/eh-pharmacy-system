@@ -1,0 +1,225 @@
+export type Role = 'admin' | 'pharmacist' | 'cashier' | 'viewer';
+export type PaymentMethod = 'cash' | 'card' | 'wallet' | 'credit';
+export type PayLine = { method: Exclude<PaymentMethod, 'credit'>; amount: number };
+
+export interface User {
+  id: string;
+  username: string;
+  name: string;
+  role: Role;
+  password: string;
+  active: boolean;
+}
+
+export interface Item {
+  id: string;
+  tradeName: string;      // الاسم التجاري
+  scientificName: string; // المادة الفعالة
+  barcode: string;
+  category: string;
+  unit: string;           // علبة / شريط / زجاجة
+  sellPrice: number;
+  buyPrice: number;
+  minStock: number;
+  active: boolean;
+  notes?: string;
+}
+
+export interface Batch {
+  id: string;
+  itemId: string;
+  batchNo: string;   // رقم التشغيلة
+  expiry: string;    // YYYY-MM-DD
+  qty: number;
+  buyPrice: number;
+  supplierId?: string;
+  purchaseId?: string;
+  createdAt: string;
+}
+
+export interface SaleLine {
+  itemId: string;
+  name: string;
+  batchId: string | null;
+  qty: number;
+  price: number;
+  cost: number;
+  discount: number;
+  /** توزيع الكمية على التشغيلات (FEFO) — أساس إلغاء الفاتورة بدقة */
+  allocs?: Array<{ batchId: string; qty: number }>;
+}
+
+export interface Customer {
+  id: string;
+  name: string;
+  phone: string;
+  address?: string;
+  notes?: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface CustomerPayment {
+  id: string;
+  customerId: string;
+  amount: number;
+  method: PaymentMethod;
+  note?: string;
+  createdAt: string;
+  userName: string;
+  userId?: string;
+  shiftId?: string;
+}
+
+export interface Sale {
+  id: string;
+  invoiceNo: string;
+  lines: SaleLine[];
+  subtotal: number;
+  discount: number;
+  total: number;
+  payment: PaymentMethod;
+  paid: number;
+  change: number;
+  customerName?: string;
+  customerId?: string;
+  createdAt: string;
+  userId: string;
+  userName: string;
+  status: 'completed' | 'partial' | 'returned' | 'voided';
+  returnedTotal: number;
+  /** الوردية اللي اتعملت فيها الفاتورة */
+  shiftId?: string;
+  /** الدفع المقسم: أكتر من طريقة في نفس الفاتورة */
+  payments?: PayLine[];
+  voided?: boolean;
+  voidReason?: string;
+  voidedBy?: string;
+  voidedAt?: string;
+}
+
+export interface ReturnLine {
+  itemId: string;
+  name: string;
+  batchId: string | null;
+  qty: number;
+  price: number;         // سعر الفاتورة وقت البيع (هو اللي بيتحسب منه المرتجع)
+  currentPrice?: number; // سعر الصنف الحالي وقت المرتجع (للعرض لو اختلف)
+}
+
+export interface ReturnDoc {
+  id: string;
+  saleId: string;
+  invoiceNo: string;
+  lines: ReturnLine[];
+  total: number;
+  reason: string;
+  createdAt: string;
+  userName: string;
+  shiftId?: string;
+  /** طريقة رد الفلوس: نقدي بيخصم من الدرج */
+  refundMethod?: 'cash' | 'card' | 'wallet' | 'none';
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  phone: string;
+  address?: string;
+  notes?: string;
+}
+
+export interface PurchaseLine {
+  itemId: string;
+  name: string;
+  batchNo: string;
+  expiry: string;
+  qty: number;
+  buyPrice: number;
+}
+
+export interface Purchase {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  invoiceNo: string;
+  lines: PurchaseLine[];
+  total: number;
+  createdAt: string;
+  userName: string;
+}
+
+export interface Shift {
+  id: string;
+  userId: string;
+  userName: string;
+  openedAt: string;
+  closedAt?: string;
+  openingFloat: number;
+  countedCash?: number;
+  expectedCash?: number;
+  difference?: number;
+  status: 'open' | 'closed';
+  closedByName?: string;
+  note?: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  at: string;
+  userId: string;
+  userName: string;
+  /** كود الحركة: sale / invoice.void / return / shift.open / shift.close / customer.pay / stock.adjust / item.price */
+  action: string;
+  entity: string;
+  entityRef: string;
+  details: string;
+  amount?: number;
+}
+
+export interface BackupMeta {
+  id: string;
+  at: string;
+  by: string;
+  userId?: string;
+  reason: string;
+  parts: number;
+  sizeBytes: number;
+  counts: Record<string, number>;
+}
+
+export interface Settings {
+  storeName: string;
+  phone: string;
+  address: string;
+  receiptFooter: string;
+  expiryAlertDays: number;
+  taxNote?: string;
+}
+
+export interface DbState {
+  version: number;
+  seededAt: string;
+  items: Item[];
+  batches: Batch[];
+  sales: Sale[];
+  returns: ReturnDoc[];
+  purchases: Purchase[];
+  suppliers: Supplier[];
+  customers: Customer[];
+  customerPayments: CustomerPayment[];
+  shifts: Shift[];
+  audit: AuditEntry[];
+  users: User[];
+  settings: Settings;
+  invoiceSeq: number;
+}
+
+export interface CartLine {
+  itemId: string;
+  qty: number;
+  price: number;
+  discount: number;
+  /** الوحدة المباعة: علبة كاملة أو شريط/وحدة (بيع بالشريط) */
+  unit?: 'pack' | 'unit';
+}

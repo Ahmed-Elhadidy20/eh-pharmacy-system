@@ -200,6 +200,18 @@ const BLANK: Item = {
                 <label>ملاحظات</label>
                 <input [(ngModel)]="form.notes" placeholder="اختياري">
               </div>
+              @if (!form.id) {
+                <div class="field full open-stock">
+                  <b class="small">رصيد افتتاحي (اختياري)</b>
+                  <div class="tiny muted">لو الصنف موجود بالفعل في الرف، اكتب التشغيلة والصلاحية والكمية — هيدخل المخزون من غير فاتورة توريد.</div>
+                  <div class="open-grid">
+                    <div class="field"><label>رقم التشغيلة</label><input [(ngModel)]="openBatchNo" placeholder="مثال: B12345"></div>
+                    <div class="field"><label>تاريخ الانتهاء</label><input type="date" [(ngModel)]="openExpiry"></div>
+                    <div class="field"><label>الكمية</label><input class="num" type="number" min="0" [(ngModel)]="openQty" placeholder="0"></div>
+                    <div class="field"><label>سعر الشراء (ج.م)</label><input class="num" type="number" min="0" [(ngModel)]="openBuy" placeholder="0"></div>
+                  </div>
+                </div>
+              }
             </div>
             @if (form.sellPrice && form.buyPrice) {
               <div class="tiny muted" style="margin-top:10px">
@@ -271,6 +283,9 @@ const BLANK: Item = {
     .search-wrap input{border:none;background:transparent;padding:9px 0}
     .search-wrap input:focus{box-shadow:none}
     td .icon-btn{width:30px;height:30px;margin-inline-start:4px}
+    .open-stock{border:1px dashed #cbd5e1;border-radius:12px;padding:10px 12px;background:#f8fafa}
+    .open-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:8px}
+    @media(max-width:640px){.open-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
   `],
 })
 export class ItemsPage {
@@ -289,6 +304,10 @@ export class ItemsPage {
   editing = signal<Item | null>(null);
   viewing = signal<Item | null>(null);
   form: Item = { ...BLANK };
+  openBatchNo = '';
+  openExpiry = '';
+  openQty: number | null = null;
+  openBuy: number | null = null;
 
   units = ['علبة', 'شريط', 'زجاجة', 'أنبوب', 'باكو', 'كيس', 'قطعة', 'بخاخ', 'أمبول'];
   smallUnits = ['قرص', 'كبسولة', 'شريط', 'أمبول', 'مل', 'قطعة'];
@@ -347,10 +366,34 @@ export class ItemsPage {
       this.toast.show('الباركود مستخدم في صنف تاني', 'err');
       return;
     }
+    const opening = !this.form.id && (this.openQty ?? 0) > 0;
+    if (opening && !this.openExpiry) { this.toast.show('اكتب تاريخ انتهاء الرصيد الافتتاحي', 'err'); return; }
     const item: Item = { ...this.form, id: this.form.id || uid('it-'), active: true };
     this.db.saveItem(item);
+    if (opening) {
+      const u = this.auth.user();
+      try {
+        this.db.addOpeningBatch({
+          itemId: item.id,
+          batchNo: this.openBatchNo,
+          expiry: this.openExpiry,
+          qty: +this.openQty!,
+          buyPrice: +(this.openBuy ?? 0),
+          userName: u?.name ?? '',
+          userId: u?.id,
+        });
+        this.toast.show(`تم حفظ الصنف وإدخال ${this.openQty} كرصيد افتتاحي`, 'ok');
+      } catch (e) {
+        this.toast.show('اتحفظ الصنف بس الرصيد الافتتاحي ما دخلش: ' + (e as Error).message, 'err');
+      }
+    } else {
+      this.toast.show('تم حفظ الصنف', 'ok');
+    }
+    this.openBatchNo = '';
+    this.openExpiry = '';
+    this.openQty = null;
+    this.openBuy = null;
     this.editing.set(null);
-    this.toast.show('تم حفظ الصنف', 'ok');
   }
 
   remove(i: Item) {

@@ -501,6 +501,30 @@ export class Db {
     this.patch({ items });
   }
 
+  /** رصيد افتتاحي: يدخل تشغيلة أولى للصنف من غير فاتورة توريد */
+  addOpeningBatch(input: { itemId: string; batchNo: string; expiry: string; qty: number; buyPrice: number; userName: string; userId?: string }): Batch {
+    const st = this.state();
+    const item = st.items.find(i => i.id === input.itemId);
+    if (!item) throw new Error('الصنف غير موجود');
+    const qty = round2(input.qty);
+    if (!(qty > 0)) throw new Error('الكمية لازم تكون أكبر من صفر');
+    if (!input.expiry) throw new Error('تاريخ الانتهاء مطلوب');
+    const batch: Batch = {
+      id: uid('b-'),
+      itemId: item.id,
+      batchNo: (input.batchNo || '').trim() || 'OPEN-' + ymd(new Date()),
+      expiry: input.expiry,
+      qty,
+      buyPrice: round2(input.buyPrice) || item.buyPrice,
+      createdAt: new Date().toISOString(),
+    };
+    const aud = this.makeAudit('stock.opening', 'stock', item.tradeName,
+      `رصيد افتتاحي: ${qty} — تشغيلة ${batch.batchNo} — انتهاء ${input.expiry}`,
+      input.userName, input.userId ?? '', qty * batch.buyPrice);
+    this.commit({ ...st, batches: [...st.batches, batch], audit: [aud, ...st.audit] });
+    return batch;
+  }
+
   deleteItem(id: string) {
     // إخفاء الصنف بدل حذف تاريخه
     const items = this.state().items.map(i => i.id === id ? { ...i, active: false } : i);

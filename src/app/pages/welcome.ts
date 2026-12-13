@@ -107,10 +107,18 @@ interface Plan {
           </div>
           <p class="note-line">تجربة قبل الاشتراك، والسعر بيتحدد في عرض مكتوب بعد ما نشوف احتياج الصيدلية.</p>
 
+          <div class="incl">
+            <span class="incl-ico"><app-icon name="check" [size]="18" /></span>
+            <div>
+              <b>نقل البيانات والتدريب والدعم داخل العرض</b>
+              <div class="small">بننقل أصنافك ومخزونك وعملاءك من النظام القديم، وندرّب فريق الصيدلية على الكاشير والورديات، والدعم الفني معاك — كلهم داخل العرض من غير رسوم زيادة.</div>
+            </div>
+          </div>
+
           <div class="addons">
             <div class="addon"><span>محطات إضافية</span><b>حسب الطلب</b></div>
             <div class="addon"><span>فروع إضافية</span><b>حسب الطلب</b></div>
-            <div class="addon"><span>تدريب الموظفين</span><b>ضمن العرض</b></div>
+            <div class="addon"><span>نقل البيانات والتدريب والدعم</span><b>داخل العرض</b></div>
           </div>
         </div>
       </section>
@@ -219,6 +227,9 @@ interface Plan {
     .addons{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
     .addon{background:#f7fafa;border:1px solid #e6eef0;border-radius:12px;padding:10px 14px;display:flex;justify-content:space-between;font-size:13px}
     .addon b{color:#0f766e}
+    .incl{display:flex;gap:12px;align-items:flex-start;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:14px;padding:14px 16px;margin:0 0 12px}
+    .incl-ico{width:30px;height:30px;border-radius:9px;background:#0f766e;color:#fff;display:grid;place-items:center;flex:0 0 auto}
+    .incl b{display:block;color:#065f46;margin-bottom:3px}
     .shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
     figure{margin:0;background:#fff;border:1px solid #e6eef0;border-radius:14px;overflow:hidden}
     figure img{width:100%;display:block;border-bottom:1px solid #eef4f4}

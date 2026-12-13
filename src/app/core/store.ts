@@ -38,6 +38,17 @@ export class Db {
   /** الواجهة بتقفل الكتابة لحساب العرض فقط — والقواعد على السيرفر هي اللي بتمنع فعليًا */
   writable = false;
 
+  /** الصيدلية الحالية — كل بيانات التشغيل تحت stores/{storeId}/… */
+  storeId = '';
+
+  private storeCol(name: string) {
+    return collection(fbDb, 'stores', this.storeId, name);
+  }
+
+  private storeDoc(name: string, id: string) {
+    return doc(fbDb, 'stores', this.storeId, name, id);
+  }
+
   /** مين مسموح له يقرأ المشتريات (أسعار الشراء) وقائمة المستخدمين — نفس قواعد Firestore */
   canReadPurchases = false;
   canReadUsers = false;
@@ -85,13 +96,15 @@ export class Db {
           : key === 'audit' ? this.canReadAudit
             : true;
     const wanted = entries.filter(([key]) => allowed(key));
-    const snaps = await Promise.all(wanted.map(([, col]) => getDocs(collection(fbDb, col))));
+    const snaps = await Promise.all(wanted.map(([key, col]) => key === 'users'
+      ? getDocs(query(collection(fbDb, 'users'), where('storeId', '==', this.storeId)))
+      : getDocs(this.storeCol(col))));
     const next: Partial<Record<ArrayKey, unknown[]>> = {};
     wanted.forEach(([key], idx) => {
       next[key] = snaps[idx].docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
     });
 
-    const sSnap = await getDoc(doc(fbDb, 'settings', SETTINGS_DOC));
+    const sSnap = await getDoc(this.storeDoc('settings', SETTINGS_DOC));
     const sData = (sSnap.exists() ? sSnap.data() : null) as
       | { settings?: Settings; invoiceSeq?: number; seededAt?: string; version?: number }
       | null;
@@ -141,8 +154,11 @@ export class Db {
       if (col === COLLECTIONS.users && !this.canReadUsers) continue;
       if (col === COLLECTIONS.purchases && !this.canReadPurchases) continue;
       if (col === COLLECTIONS.audit && !this.canReadAudit) continue;
+      const colRef = key === 'users'
+        ? query(collection(fbDb, 'users'), where('storeId', '==', this.storeId))
+        : this.storeCol(col);
       this.subs.push(onSnapshot(
-        collection(fbDb, col),
+        colRef,
         snap => {
           const arr = snap.docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
           const m = new Map<string, string>();
@@ -155,7 +171,7 @@ export class Db {
     }
     if (this.canReadUsers) {
       this.subs.push(onSnapshot(
-        query(collection(fbDb, 'settings'), where('kind', '==', 'backup')),
+        query(this.storeCol('settings'), where('kind', '==', 'backup')),
         snap => {
           const list = snap.docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }) as unknown as BackupMeta);
           list.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
@@ -165,7 +181,7 @@ export class Db {
       ));
     }
     this.subs.push(onSnapshot(
-      doc(fbDb, 'settings', SETTINGS_DOC),
+      this.storeDoc('settings', SETTINGS_DOC),
       snap => {
         if (!snap.exists()) return;
         const d = snap.data() as { settings?: Settings; invoiceSeq?: number; seededAt?: string; version?: number };
@@ -252,7 +268,7 @@ export class Db {
         for (const chunk of chunks) {
           const b = writeBatch(fbDb);
           for (const op of chunk) {
-            const ref = doc(fbDb, op.path);
+            const ref = doc(fbDb, `stores/${this.storeId}/${op.path}`);
             if (op.data) b.set(ref, op.data);
             else b.delete(ref);
           }
@@ -491,7 +507,7 @@ export class Db {
   // ---------- البيع ----------
   /** رقم الفاتورة بيتحدد من السيرفر بمعاملة ذرية — مستحيل يتكرر حتى لو اتنين باعوا في نفس اللحظة */
   async nextInvoiceNo(): Promise<string> {
-    const ref = doc(fbDb, 'settings', SETTINGS_DOC);
+    const ref = this.storeDoc('settings', SETTINGS_DOC);
     let seq = 0;
     try {
       seq = await runTransaction(fbDb, async tx => {
@@ -1000,9 +1016,9 @@ export class Db {
     // بنحفظ النسخ كوثائق في مجموعة settings (الأدمن فقط اللي يكتب فيها حسب القواعد المنشورة)
     const batch = writeBatch(fbDb);
     parts.forEach((data, i) => {
-      batch.set(doc(fbDb, 'settings', `${id}-p${i}`), { kind: 'backupPart', backupId: id, seq: i, data });
+      batch.set(this.storeDoc('settings', `${id}-p${i}`), { kind: 'backupPart', backupId: id, seq: i, data });
     });
-    batch.set(doc(fbDb, 'settings', id), { ...meta, kind: 'backup' });
+    batch.set(this.storeDoc('settings', id), { ...meta, kind: 'backup' });
     await batch.commit();
 
     const aud = this.makeAudit('backup.create', 'backup', id,
@@ -1028,7 +1044,7 @@ export class Db {
   }
 
   async backupPayloadOf(id: string): Promise<string> {
-    const snap = await getDocs(query(collection(fbDb, 'settings'), where('kind', '==', 'backupPart')));
+    const snap = await getDocs(query(this.storeCol('settings'), where('kind', '==', 'backupPart')));
     const parts = snap.docs
       .map(d => d.data() as { backupId?: string; seq: number; data: string })
       .filter(d => d.backupId === id)

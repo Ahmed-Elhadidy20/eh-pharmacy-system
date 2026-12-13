@@ -67,13 +67,21 @@ export class Auth {
       this.db.writable = false;
       throw new Error('حسابك مش متسجل في قائمة المستخدمين — كلم المدير');
     }
-    const d = snap.data() as { username?: string; name?: string; role?: Role; active?: boolean };
+    const d = snap.data() as { username?: string; name?: string; role?: Role; active?: boolean; storeId?: string };
     if (d.active === false) {
       await signOut(fbAuth);
       this.session.set(null);
       this.db.writable = false;
       throw new Error('الحساب موقوف، كلم المدير');
     }
+    const storeId = (d.storeId ?? '').trim();
+    if (!storeId) {
+      await signOut(fbAuth);
+      this.session.set(null);
+      this.db.writable = false;
+      throw new Error('حسابك مش مربوط بصيدلية — كلم مدير النظام');
+    }
+    this.db.storeId = storeId;
     const role: Role = d.role ?? 'viewer';
     this.session.set({
       id: u.uid,

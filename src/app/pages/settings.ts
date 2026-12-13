@@ -115,7 +115,12 @@ import { Toast } from '../core/toast';
               @if (busy()) { <span class="spin"></span> } @else { <app-icon name="download" [size]="15" /> }
               نسخة احتياطية الآن
             </button>
-            <button class="btn ghost sm" [disabled]="busy()" (click)="downloadBackup()">تنزيل نسخة (JSON)</button>
+            <button class="btn ghost sm" [disabled]="busy()" (click)="downloadBackup()">تنزيل نسخة على الجهاز (JSON)</button>
+          </div>
+          <div class="tiny" [class.device-warn]="deviceBackupStale()" [class.muted]="!deviceBackupStale()">
+            آخر مرة نزّلت نسخة على جهازك:
+            <b>{{ lastDeviceBackup() ? when(lastDeviceBackup()) : 'لسه منزّلتش' }}</b>
+            @if (deviceBackupStale()) { <span class="badge warn">عدّى 7 أيام — نزّل نسخة على جهازك</span> }
           </div>
 
           @if (backups().length) {
@@ -204,6 +209,50 @@ import { Toast } from '../core/toast';
       </div>
     }
 
+    @if (restoreTarget(); as rt) {
+      <div class="overlay" (click)="cancelRestore()">
+        <div class="modal narrow" (click)="$event.stopPropagation()">
+          <div class="modal-head">
+            <div>
+              <h3>استعادة نسخة احتياطية</h3>
+              <div class="tiny muted">{{ when(rt.at) }} — {{ rt.reason }}</div>
+            </div>
+            <button class="icon-btn" (click)="cancelRestore()"><app-icon name="close" [size]="16" /></button>
+          </div>
+          <div class="modal-body">
+            @if (restoreImpact(); as im) {
+              @if (im.invoices || im.others) {
+                <div class="impact danger">
+                  <b>هتضيع {{ im.invoices }} فاتورة و{{ im.others }} حركة بعد تاريخ النسخة دي.</b>
+                  <div class="tiny">يعني كل اللي اتعمل بعد {{ when(im.at) }} هيرجع لحظة النسخة ومش هينفع ترجعه إلا من نسخة تانية.</div>
+                  <div class="impact-list">
+                    @for (l of im.lost; track l.label) { <span class="chip">{{ l.count }} {{ l.label }}</span> }
+                  </div>
+                </div>
+              } @else {
+                <div class="impact ok">
+                  <b>مفيش أي حاجة هتضيع — مفيش عمليات اتسجلت بعد النسخة دي.</b>
+                  <div class="tiny">الاستعادة هترجع نفس البيانات الموجودة دلوقتي.</div>
+                </div>
+              }
+              <p class="tiny muted" style="margin-top:10px">
+                قبل التنفيذ النظام بياخد نسخة تلقائية من الحالة الحالية باسم «نسخة ما قبل الاستعادة» تلقائيًا،
+                والاستعادة بتتسجل في سجل الحركات.
+              </p>
+            } @else {
+              <div class="row" style="gap:8px;align-items:center"><span class="spin"></span><span class="small muted">بحسب اللي هيضيع…</span></div>
+            }
+          </div>
+          <div class="modal-foot">
+            <button class="btn danger" [disabled]="busy() || !restoreImpact()" (click)="confirmRestore()">
+              {{ restoreImpact() && (restoreImpact()!.invoices || restoreImpact()!.others) ? 'فاهم، استرجع النسخة' : 'استرجع النسخة' }}
+            </button>
+            <button class="btn ghost" (click)="cancelRestore()">إلغاء</button>
+          </div>
+        </div>
+      </div>
+    }
+
     @if (pwForm(); as p) {
       <div class="overlay" (click)="pwForm.set(null)">
         <div class="modal narrow" (click)="$event.stopPropagation()">
@@ -228,6 +277,12 @@ import { Toast } from '../core/toast';
   `,
   styles: [`
     .info-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
+    .device-warn{color:#b45309;font-weight:600}
+    .impact{border-radius:12px;padding:12px 14px;display:grid;gap:6px}
+    .impact.danger{background:#fef2f2;border:1px solid #fecaca;color:#991b1b}
+    .impact.ok{background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46}
+    .impact-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+    .chip{background:#fff;border:1px solid #fecaca;border-radius:999px;padding:2px 10px;font-size:12px}
     .info-grid .full{grid-column:1/-1}
     .perms{display:flex;flex-direction:column;gap:6px;color:#475569}
     .note{background:#f0fbf9;border:1px solid #bfe6e2;border-radius:12px;padding:12px;color:#0b5f59}
@@ -251,6 +306,8 @@ export class SettingsPage {
   busy = signal(false);
   backups = this.db.backups;
   when = fmtDateTime;
+  restoreTarget = signal<BackupMeta | null>(null);
+  restoreImpact = signal<{ at: string; lost: Array<{ label: string; count: number }>; invoices: number; others: number } | null>(null);
 
   lastBackup = computed(() => this.db.lastBackup() ?? null);
   backupStale = computed(() => {
@@ -286,7 +343,10 @@ export class SettingsPage {
       a.download = `eh-pharmacy-backup-${meta.id}.json`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      this.toast.show('تم تنزيل النسخة', 'ok');
+      const at = new Date().toISOString();
+      localStorage.setItem('eh-last-device-backup', at);
+      this.lastDeviceBackup.set(at);
+      this.toast.show('تم تنزيل النسخة على جهازك', 'ok');
     } catch (e) {
       this.toast.show((e as Error).message, 'err');
     } finally {
@@ -294,21 +354,52 @@ export class SettingsPage {
     }
   }
 
+  /** فتح نافذة الاستعادة: بنحسب الأول اللي هيضيع، ومفيش استعادة من غير تأكيد صريح بعد الرسالة دي */
   async restore(b: BackupMeta) {
     const u = this.auth.user();
     if (!u || this.busy()) return;
-    const ok = confirm(`استعادة النسخة بتاريخ ${fmtDateTime(b.at)}؟ كل التعديلات اللي بعد التاريخ ده هتتشال.`);
-    if (!ok) return;
+    this.busy.set(true);
+    this.restoreTarget.set(b);
+    this.restoreImpact.set(null);
+    try {
+      const impact = await this.db.restoreImpact(b.id);
+      this.restoreImpact.set(impact);
+    } catch (e) {
+      this.restoreTarget.set(null);
+      this.toast.show('مش قادر أحسب اللي هيضيع: ' + (e as Error).message, 'err');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async confirmRestore() {
+    const b = this.restoreTarget();
+    const u = this.auth.user();
+    if (!b || !u || this.busy()) return;
     this.busy.set(true);
     try {
       await this.db.restoreBackup(b.id, u.name, u.id);
-      this.toast.show('تمت استعادة النسخة الاحتياطية', 'ok');
+      this.restoreTarget.set(null);
+      this.restoreImpact.set(null);
+      this.toast.show('تمت استعادة النسخة الاحتياطية (وفيه نسخة من الحالة السابقة باسم «نسخة ما قبل الاستعادة»)', 'ok');
     } catch (e) {
       this.toast.show((e as Error).message, 'err');
     } finally {
       this.busy.set(false);
     }
   }
+
+  cancelRestore() {
+    this.restoreTarget.set(null);
+    this.restoreImpact.set(null);
+  }
+
+  /** آخر مرة اتنزلت نسخة على الجهاز ده (محليًا) */
+  lastDeviceBackup = signal<string>(localStorage.getItem('eh-last-device-backup') ?? '');
+  deviceBackupStale = computed(() => {
+    const at = this.lastDeviceBackup();
+    return !at || Date.now() - Date.parse(at) > 7 * 24 * 3600 * 1000;
+  });
 
   seeded = computed(() => `${fmtDateTime(this.db.data().seededAt)} (${this.db.seedAgeDays()} يوم)`);
 

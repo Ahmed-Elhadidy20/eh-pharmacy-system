@@ -1398,8 +1398,38 @@ export class Db {
     return parts.map(p => p.data).join('');
   }
 
+  /** اللي هيضيع لو رجعنا النسخة دي: عناصر موجودة دلوقتي ومش موجودة في النسخة */
+  async restoreImpact(id: string): Promise<{ at: string; lost: Array<{ label: string; count: number }>; invoices: number; others: number }> {
+    const raw = await this.backupPayloadOf(id);
+    const p = JSON.parse(raw) as Partial<DbState>;
+    const st = this.state() as unknown as Record<string, unknown>;
+    const cmp = (key: string, label: string) => {
+      const inBackup = new Set(((p as unknown as Record<string, Array<{ id: string }>>)[key] ?? []).map(x => x.id));
+      const now = (st[key] as Array<{ id: string }> | undefined) ?? [];
+      return { label, count: now.filter(x => !inBackup.has(x.id)).length };
+    };
+    const rows = [
+      cmp('sales', 'فاتورة'),
+      cmp('returns', 'مرتجع'),
+      cmp('purchases', 'توريد'),
+      cmp('supplierPayments', 'دفعة مورد'),
+      cmp('supplierReturns', 'مرتجع مورد'),
+      cmp('customerPayments', 'تحصيل عميل'),
+      cmp('customers', 'عميل'),
+      cmp('items', 'صنف'),
+      cmp('batches', 'تشغيلة'),
+      cmp('shifts', 'وردية'),
+      cmp('stocktakes', 'تسوية مخزون'),
+    ].filter(r => r.count > 0);
+    const invoices = rows.find(r => r.label === 'فاتورة')?.count ?? 0;
+    const others = rows.reduce((a, r) => a + r.count, 0) - invoices;
+    return { at: this.backups().find(b => b.id === id)?.at ?? '', lost: rows, invoices, others };
+  }
+
   /** استعادة نسخة: بترجّع كل البيانات لحظة النسخة، وبتتسجل في سجل الحركات */
   async restoreBackup(id: string, userName: string, userId: string): Promise<void> {
+    // نسخة أمان من الحالة الحالية قبل أي استعادة — عشان الاستعادة نفسها تبقى قابلة للتراجع
+    await this.createBackup(userName, userId, 'نسخة ما قبل الاستعادة');
     const raw = await this.backupPayloadOf(id);
     const payload = JSON.parse(raw) as Partial<DbState>;
     if (!Array.isArray(payload.items) || !Array.isArray(payload.sales)) {

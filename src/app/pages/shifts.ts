@@ -48,6 +48,7 @@ import { Toast } from '../core/toast';
           </div>
           <div class="card-foot row" style="gap:8px">
             <button class="btn" (click)="openClose(s)"><app-icon name="check" [size]="16" /> تقفيل الوردية وعدّ الدرج</button>
+            <button class="btn ghost" (click)="openX(s)"><app-icon name="receipt" [size]="16" /> تقرير X (منتصف الوردية)</button>
             <span class="tiny muted">المتوقع = فكة البداية + النقدي − المرتجعات النقدية + التحصيل النقدي</span>
           </div>
         </div>
@@ -127,6 +128,45 @@ import { Toast } from '../core/toast';
         </div>
       </div>
     </div>
+
+    @if (xReport(); as x) {
+      <div class="overlay no-print" (click)="xReport.set(null)">
+        <div class="modal narrow receipt-print" (click)="$event.stopPropagation()">
+          <div class="modal-head no-print">
+            <div>
+              <h3>تقرير X — وردية {{ x.shift.userName }}</h3>
+              <div class="tiny muted">لقطة من {{ when(x.at) }} — الوردية لسه مفتوحة</div>
+            </div>
+            <button class="icon-btn" (click)="xReport.set(null)"><app-icon name="close" [size]="16" /></button>
+          </div>
+          <div class="modal-body">
+            <div class="z-head">
+              <b>{{ db.settings().storeName }}</b>
+              <div class="tiny">{{ db.settings().address }}</div>
+              <div class="tiny">تقرير X (منتصف الوردية) — {{ when(x.at) }}</div>
+              <div class="tiny">الكاشير: {{ x.shift.userName }} — فتح {{ when(x.shift.openedAt) }}</div>
+            </div>
+            <div class="sum-rows">
+              <div class="row between"><span class="small">فكة البداية</span><span class="num">{{ money(x.shift.openingFloat) }}</span></div>
+              <div class="row between"><span class="small">عدد الفواتير</span><span class="num">{{ x.sum.count }}</span></div>
+              <div class="row between"><span class="small">إجمالي المبيعات</span><span class="num">{{ money(x.sum.total) }}</span></div>
+              <div class="row between"><span class="small">مبيعات نقدية</span><span class="num">{{ money(x.sum.cash) }}</span></div>
+              <div class="row between"><span class="small">مبيعات بطاقة</span><span class="num">{{ money(x.sum.card) }}</span></div>
+              <div class="row between"><span class="small">مبيعات محفظة</span><span class="num">{{ money(x.sum.wallet) }}</span></div>
+              <div class="row between"><span class="small">مبيعات آجلة</span><span class="num">{{ money(x.sum.credit) }}</span></div>
+              <div class="row between"><span class="small">مرتجعات نقدية</span><span class="num">-{{ money(x.sum.cashReturns) }}</span></div>
+              <div class="row between"><span class="small">تحصيل نقدي من العملاء</span><span class="num">{{ money(x.sum.cashPayments) }}</span></div>
+              <div class="row between expected"><span>المتوقع في الدرج</span><span class="num">{{ money(x.sum.expectedCash) }}</span></div>
+            </div>
+            <p class="tiny muted" style="margin-top:10px">تقرير X لقطة بتوقيت الطبع — مش بيسجّل حركة ومش بيقفل الوردية.</p>
+          </div>
+          <div class="modal-foot no-print">
+            <button class="btn" (click)="printX()">طباعة</button>
+            <button class="btn ghost" (click)="xReport.set(null)">إغلاق</button>
+          </div>
+        </div>
+      </div>
+    }
 
     @if (closing(); as s) {
       <div class="overlay" (click)="closing.set(null)">
@@ -251,6 +291,7 @@ export class ShiftsPage {
   counted = signal(0);
   note = signal('');
   lastClosed = signal<Shift | null>(null);
+  xReport = signal<{ shift: Shift; sum: any; at: string } | null>(null);
 
   mine = computed(() => this.db.myOpenShift(this.auth.user()?.id ?? ''));
   mineSummary = computed(() => { const s = this.mine(); return s ? this.db.shiftSummary(s) : null; });
@@ -283,6 +324,14 @@ export class ShiftsPage {
     } catch (e) {
       this.toast.show((e as Error).message, 'err');
     }
+  }
+
+  openX(s: Shift) {
+    this.xReport.set({ shift: s, sum: this.db.shiftSummary(s), at: new Date().toISOString() });
+  }
+
+  printX() {
+    window.print();
   }
 
   openClose(s: Shift) {

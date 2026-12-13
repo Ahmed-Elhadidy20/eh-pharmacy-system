@@ -87,7 +87,8 @@ import { Toast } from '../core/toast';
               <div class="grow">
                 <div class="small" style="font-weight:700">{{ nameOf(l.itemId) }}</div>
                 <div class="tiny muted num">{{ priceFmt(l.price) }} × {{ l.qty }} {{ unitLabel(l) }} = {{ priceFmt(l.price * l.qty) }}</div>
-                @if (itemOf(l.itemId)?.prescriptionRequired) { <span class="badge warn">يتطلب روشتة</span> }
+                @if (itemOf(l.itemId)?.controlled) { <span class="badge danger">دواء مراقب — جدول</span> }
+                @else if (itemOf(l.itemId)?.prescriptionRequired) { <span class="badge warn">يتطلب روشتة</span> }
                 @if (roundNote(l); as rn) { <div class="tiny muted">{{ rn }}</div> }
               </div>
               @if (unitsOf(l.itemId) > 1) {
@@ -241,7 +242,9 @@ import { Toast } from '../core/toast';
           }
 
           @if (needsPrescription()) {
-            <div class="notice" role="status">السلة فيها صنف يتطلب تسجيل روشتة.
+            <div class="notice" role="status">
+              @if (hasControlled()) { السلة فيها دواء مراقب (جدول) — لازم تسجيل روشتة وسجل صرف. }
+              @else { السلة فيها صنف يتطلب تسجيل روشتة. }
               @if (!auth.can('purchases')) { الصرف متاح للمدير أو الصيدلي فقط. }
               @else { الديمو: استخدم أسماء وهمية فقط. }
             </div>
@@ -389,7 +392,11 @@ export class PosPage {
   saving = signal(false);
   approvalOpen = signal(false);
   rx = { patientName: '', prescriberName: '', prescriptionRef: '' };
-  needsPrescription = computed(() => this.cart().some(line => this.itemOf(line.itemId)?.prescriptionRequired));
+  needsPrescription = computed(() => this.cart().some(line => {
+    const item = this.itemOf(line.itemId);
+    return !!(item?.prescriptionRequired || item?.controlled);
+  }));
+  hasControlled = computed(() => this.cart().some(line => !!this.itemOf(line.itemId)?.controlled));
   cartOpen = signal(false);
   lastSale = signal<Sale | null>(null);
 

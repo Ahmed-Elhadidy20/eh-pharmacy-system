@@ -531,7 +531,10 @@ export class Db {
     if (!this.writable || !storeId) throw new Error('الحساب غير مسموح له بالبيع');
     if (!input.lines.length) throw new Error('السلة فاضية');
 
-    const controlled = input.lines.filter(line => st.items.find(i => i.id === line.itemId)?.prescriptionRequired);
+    const controlled = input.lines.filter(line => {
+      const item = st.items.find(i => i.id === line.itemId);
+      return !!(item?.prescriptionRequired || item?.controlled);
+    });
     const rx = input.prescription;
     if (controlled.length && (!this.canReadPurchases || !rx ||
       [rx.patientName, rx.prescriberName, rx.prescriptionRef].some(value => !value.trim() || value.trim().length > 100))) {
@@ -681,7 +684,10 @@ export class Db {
             id: saleId, invoiceId: saleId, invoiceNo,
             patientName: rx.patientName.trim(), prescriberName: rx.prescriberName.trim(), prescriptionRef: rx.prescriptionRef.trim(),
             at: sale.createdAt, pharmacistId: input.userId, pharmacistName: input.userName,
-            lines: lines.filter(line => ids.has(line.itemId)).map(line => ({ name: line.name, qty: line.qty, unit: line.unitLabel || 'وحدة' })),
+            lines: lines.filter(line => ids.has(line.itemId)).map(line => ({
+              name: line.name, qty: line.qty, unit: line.unitLabel || 'وحدة',
+              controlled: !!st.items.find(i => i.id === line.itemId)?.controlled,
+            })),
           };
           tx.set(doc(path, 'dispensing', saleId), record);
         }

@@ -24,6 +24,8 @@ export interface Item {
   smallUnit?: string;
   favorite?: boolean;
   prescriptionRequired?: boolean;
+  /** دواء مراقب (جدول) — يتطلب روشتة وسجل صرف */
+  controlled?: boolean;
   sellPrice: number;      // سعر العلبة
   buyPrice: number;       // سعر شراء العلبة
   minStock: number;       // بالوحدات الصغرى
@@ -281,7 +283,7 @@ export interface DispensingRecord {
   at: string;
   pharmacistId: string;
   pharmacistName: string;
-  lines: { name: string; qty: number; unit: string }[];
+  lines: { name: string; qty: number; unit: string; controlled?: boolean }[];
 }
 
 export interface DbState {

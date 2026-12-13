@@ -10,7 +10,7 @@ import { Toast } from '../core/toast';
 
 const BLANK: Item = {
   id: '', tradeName: '', scientificName: '', barcode: '', category: '', unit: 'علبة',
-  unitsPerBox: 1, smallUnit: '',
+  unitsPerBox: 1, smallUnit: '', favorite: false, prescriptionRequired: false, controlled: false,
   sellPrice: 0, buyPrice: 0, minStock: 5, active: true, notes: '',
 };
 
@@ -192,6 +192,9 @@ const BLANK: Item = {
               </label>
               <label class="row small" style="gap:8px;align-self:end">
                 <input type="checkbox" style="width:auto" [(ngModel)]="form.prescriptionRequired"> يتطلب تسجيل روشتة قبل الصرف
+              </label>
+              <label class="row small" style="gap:8px;align-self:end">
+                <input type="checkbox" style="width:auto" [(ngModel)]="form.controlled"> دواء مراقب (جدول) — سجل صرف إلزامي
               </label>
               <div class="field full">
                 <label>ملاحظات</label>

@@ -61,11 +61,17 @@ import { Icon } from '../shared/icon';
       <div class="card">
         <div class="card-head"><h3>الخصومات واعتمادات المدير</h3></div>
         <div class="table-wrap">
-          <table>
+          <table class="disc-table">
             <thead><tr><th>الفاتورة</th><th>الخصم</th><th>الكاشير</th><th>المدير المعتمد</th><th>وقت الاعتماد</th></tr></thead>
             <tbody>
               @for (sale of discountedSales(); track sale.id) {
-                <tr><td>{{ sale.invoiceNo }}</td><td class="num">{{ money(sale.discount) }}</td><td>{{ sale.userName }}</td><td>{{ sale.discountApproval?.userName || '—' }}</td><td>{{ sale.discountApproval ? dateTime(sale.discountApproval.at) : '—' }}</td></tr>
+                <tr>
+                  <td data-label="الفاتورة">{{ sale.invoiceNo }}</td>
+                  <td class="num" data-label="الخصم">{{ money(sale.discount) }}</td>
+                  <td data-label="الكاشير">{{ sale.userName }}</td>
+                  <td data-label="المدير المعتمد">{{ sale.discountApproval?.userName || '—' }}</td>
+                  <td data-label="وقت الاعتماد">{{ sale.discountApproval ? dateTime(sale.discountApproval.at) : '—' }}</td>
+                </tr>
               } @empty { <tr><td colspan="5">مفيش خصومات في الفترة دي</td></tr> }
             </tbody>
           </table>
@@ -161,6 +167,15 @@ import { Icon } from '../shared/icon';
     .chart-bar{width:80%;max-width:38px;border-radius:7px 7px 3px 3px;background:linear-gradient(180deg,#2dd4bf,#0f766e);min-height:3px}
     .chart-col .tiny{font-size:10px}
     @media(max-width:1100px){.kpis{grid-template-columns:repeat(2,1fr)}.two-col{grid-template-columns:1fr}}
+    @media(max-width:640px){
+      .disc-table thead{display:none}
+      .disc-table tbody,.disc-table tr,.disc-table td{display:block;width:100%}
+      .disc-table tr{border:1px solid #e6eef0;border-radius:12px;padding:10px 12px;margin-bottom:10px;background:#fff}
+      .disc-table td{border:0;padding:3px 0;display:flex;justify-content:space-between;gap:12px;text-align:start}
+      .disc-table td::before{content:attr(data-label);color:#64748b;font-weight:700;font-size:12px}
+      .disc-table td:first-child{font-weight:800;font-size:13.5px}
+      .disc-table td:first-child::before{content:none}
+    }
   `],
 })
 export class ReportsPage {

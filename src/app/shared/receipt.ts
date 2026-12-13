@@ -36,7 +36,14 @@ import { fmtDateTime, money, paymentLabel } from '../core/util';
       <div class="row between"><span>الإجمالي قبل الخصم</span><span>{{ money(sale.subtotal) }}</span></div>
       @if (sale.discount) { <div class="row between"><span>الخصم</span><span>-{{ money(sale.discount) }}</span></div> }
       <div class="row between r-total"><span>الإجمالي</span><span>{{ total }}</span></div>
-      <div class="row between"><span>طريقة الدفع</span><span>{{ payLabel }}</span></div>
+      @if (pays.length > 1) {
+        @for (p of pays; track $index) {
+          <div class="row between"><span>دفع {{ payLabelFor(p.method) }}</span><span>{{ money(p.amount) }}</span></div>
+        }
+        <div class="row between"><span>إجمالي المدفوع</span><span>{{ tendered }}</span></div>
+      } @else {
+        <div class="row between"><span>طريقة الدفع</span><span>{{ payLabel }}</span></div>
+      }
       @if (sale.payment === 'cash') {
         <div class="row between"><span>المستلم من العميل</span><span>{{ tendered }}</span></div>
         <div class="row between"><span>الباقي للعميل</span><span>{{ change }}</span></div>
@@ -53,6 +60,8 @@ export class ReceiptView {
   get when(): string { return fmtDateTime(this.sale.createdAt); }
   get total(): string { return money(this.sale.total); }
   get payLabel(): string { return paymentLabel(this.sale.payment); }
+  get pays(): { method: string; amount: number }[] { return this.sale.payments ?? []; }
+  payLabelFor(method: string): string { return paymentLabel(method as never); }
   /** اللي اتمنح فعليًا من العميل: مجموع الدفعات، أو المدفوع + الباقي للفواتير القديمة */
   get tendered(): string {
     const pays = this.sale.payments ?? [];

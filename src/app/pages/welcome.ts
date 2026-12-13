@@ -3,10 +3,10 @@ import { RouterLink } from '@angular/router';
 import { Icon } from '../shared/icon';
 
 const WA = 'https://wa.me/201000412617';
-const WA_TRIAL = WA + '?text=%D9%85%D8%B1%D8%AD%D8%A8%D9%8B%D8%A7+%D8%A3%D8%AD%D9%85%D8%AF%D8%8C+%D8%B9%D8%A7%D9%8A%D8%B2+%D8%A3%D8%AC%D8%B1%D9%91%D8%A8+%D9%86%D8%B8%D8%A7%D9%85+%D8%A7%D9%84%D8%B5%D9%8A%D8%AF%D9%84%D9%8A%D8%A9+14+%D9%8A%D9%88%D9%85+%D9%82%D8%A8%D9%84+%D9%85%D8%A7+%D8%A3%D9%82%D8%B1%D8%B1.';
-const WA_BASIC = WA + '?text=%D9%85%D8%B1%D8%AD%D8%A8%D9%8B%D8%A7+%D8%A3%D8%AD%D9%85%D8%AF%D8%8C+%D8%B9%D8%A7%D9%8A%D8%B2+%D8%A3%D8%A8%D8%AF%D8%A3+%D8%A8%D8%AE%D8%B7%D8%A9+%D8%A3%D8%B3%D8%A7%D8%B3%D9%8A+%D9%84%D9%84%D8%B5%D9%8A%D8%AF%D9%84%D9%8A%D8%A9%3A+%D8%AA%D8%B1%D9%83%D9%8A%D8%A8+2500+%D8%AC+%2B+400+%D8%AC+%D8%B4%D9%87%D8%B1%D9%8A%D9%8B%D8%A7.';
-const WA_MID = WA + '?text=%D9%85%D8%B1%D8%AD%D8%A8%D9%8B%D8%A7+%D8%A3%D8%AD%D9%85%D8%AF%D8%8C+%D8%B9%D8%A7%D9%8A%D8%B2+%D8%A3%D8%A8%D8%AF%D8%A3+%D8%A8%D8%AE%D8%B7%D8%A9+%D9%85%D8%AA%D9%88%D8%B3%D8%B7+%D9%84%D9%84%D8%B5%D9%8A%D8%AF%D9%84%D9%8A%D8%A9%3A+%D8%AA%D8%B1%D9%83%D9%8A%D8%A8+3500+%D8%AC+%2B+600+%D8%AC+%D8%B4%D9%87%D8%B1%D9%8A%D9%8B%D8%A7.';
-const WA_FULL = WA + '?text=%D9%85%D8%B1%D8%AD%D8%A8%D9%8B%D8%A7+%D8%A3%D8%AD%D9%85%D8%AF%D8%8C+%D8%B9%D8%A7%D9%8A%D8%B2+%D8%A3%D8%A8%D8%AF%D8%A3+%D8%A8%D8%AE%D8%B7%D8%A9+%D9%83%D8%A7%D9%85%D9%84+%D9%84%D9%84%D8%B5%D9%8A%D8%AF%D9%84%D9%8A%D8%A9%3A+%D8%AA%D8%B1%D9%83%D9%8A%D8%A8+5000+%D8%AC+%2B+900+%D8%AC+%D8%B4%D9%87%D8%B1%D9%8A%D9%8B%D8%A7.';
+const WA_TRIAL = WA + '?text=%D9%85%D8%B1%D8%AD%D8%A8%D9%8B%D8%A7%20%D8%A3%D8%AD%D9%85%D8%AF%D8%8C%20%D8%B9%D8%A7%D9%8A%D8%B2%20%D8%A3%D8%AC%D8%B1%D9%91%D8%A8%20%D9%86%D8%B8%D8%A7%D9%85%20%D8%A7%D9%84%D8%B5%D9%8A%D8%AF%D9%84%D9%8A%D8%A9%20%D9%82%D8%A8%D9%84%20%D9%85%D8%A7%20%D8%A3%D9%82%D8%B1%D8%B1.';
+const WA_BASIC = WA + '?text=%D9%85%D8%B1%D8%AD%D8%A8%D9%8B%D8%A7%20%D8%A3%D8%AD%D9%85%D8%AF%D8%8C%20%D8%B9%D8%A7%D9%8A%D8%B2%20%D8%A3%D8%B9%D8%B1%D9%81%20%D8%AA%D9%81%D8%A7%D8%B5%D9%8A%D9%84%20%D8%A8%D8%A7%D9%82%D8%A9%20%C2%AB%D8%A3%D8%B3%D8%A7%D8%B3%D9%8A%C2%BB%20%D9%88%D8%A3%D8%AE%D8%AF%20%D8%B9%D8%B1%D8%B6%20%D8%B3%D8%B9%D8%B1.';
+const WA_MID = WA + '?text=%D9%85%D8%B1%D8%AD%D8%A8%D9%8B%D8%A7%20%D8%A3%D8%AD%D9%85%D8%AF%D8%8C%20%D8%B9%D8%A7%D9%8A%D8%B2%20%D8%A3%D8%B9%D8%B1%D9%81%20%D8%AA%D9%81%D8%A7%D8%B5%D9%8A%D9%84%20%D8%A8%D8%A7%D9%82%D8%A9%20%C2%AB%D9%85%D8%AA%D9%88%D8%B3%D8%B7%C2%BB%20%D9%88%D8%A3%D8%AE%D8%AF%20%D8%B9%D8%B1%D8%B6%20%D8%B3%D8%B9%D8%B1.';
+const WA_FULL = WA + '?text=%D9%85%D8%B1%D8%AD%D8%A8%D9%8B%D8%A7%20%D8%A3%D8%AD%D9%85%D8%AF%D8%8C%20%D8%B9%D8%A7%D9%8A%D8%B2%20%D8%A3%D8%B9%D8%B1%D9%81%20%D8%AA%D9%81%D8%A7%D8%B5%D9%8A%D9%84%20%D8%A8%D8%A7%D9%82%D8%A9%20%C2%AB%D9%83%D8%A7%D9%85%D9%84%C2%BB%20%D9%88%D8%A3%D8%AE%D8%AF%20%D8%B9%D8%B1%D8%B6%20%D8%B3%D8%B9%D8%B1.';
 
 interface Plan {
   key: string;
@@ -35,7 +35,7 @@ interface Plan {
           </div>
           <nav class="links">
             <a href="#features">المميزات</a>
-            <a href="#pricing">الأسعار</a>
+            <a href="#pricing">الباقات</a>
             <a href="#shots">من داخل النظام</a>
             <a href="#faq">أسئلة</a>
             <a href="#steps">خطوات البداية</a>
@@ -90,31 +90,27 @@ interface Plan {
 
       <section id="pricing" class="pricing-wrap">
         <div class="wrap section">
-          <h2>الأسعار</h2>
-          <p class="sub">تركيب مرة واحدة + اشتراك شهري.</p>
+          <h2>الباقات</h2>
+          <p class="sub">اختار اللي يناسب صيدليتك، وأنا أبعتلك عرض سعر مفصّل على واتساب.</p>
           <div class="plans">
             @for (p of plans; track p.key) {
               <div class="plan" [class.hot]="p.hot">
                 @if (p.badge) { <span class="tag">{{ p.badge }}</span> }
                 <b class="pname">{{ p.name }}</b>
-                <div class="price">
-                  <span class="num">{{ p.monthly }}</span>
-                  <span class="cur">ج.م / شهريًا</span>
-                </div>
-                <div class="install small">تركيب {{ p.install }} ج.م مرة واحدة</div>
+                <div class="quote small">عرض سعر حسب عدد المحطات وحجم المخزون</div>
                 <ul>
                   @for (pt of p.points; track pt) { <li>{{ pt }}</li> }
                 </ul>
-                <a class="btn block" [href]="p.wa" target="_blank" rel="noopener">اطلب {{ p.name }} على واتساب</a>
+                <a class="btn block" [href]="p.wa" target="_blank" rel="noopener">اطلب عرض سعر لـ«{{ p.name }}»</a>
               </div>
             }
           </div>
-          <p class="note-line">تجربة 14 يوم قبل الاشتراك — والاشتراك السنوي بيحسب السنة بعشر شهور.</p>
+          <p class="note-line">تجربة قبل الاشتراك، والسعر بيتحدد في عرض مكتوب بعد ما نشوف احتياج الصيدلية.</p>
 
           <div class="addons">
-            <div class="addon"><span>محطة إضافية</span><b>1,000 ج.م / سنة</b></div>
-            <div class="addon"><span>فرع إضافي</span><b>2,000 ج.م / سنة</b></div>
-            <div class="addon"><span>الاشتراك السنوي</span><b>10 شهور بدل 12</b></div>
+            <div class="addon"><span>محطات إضافية</span><b>حسب الطلب</b></div>
+            <div class="addon"><span>فروع إضافية</span><b>حسب الطلب</b></div>
+            <div class="addon"><span>تدريب الموظفين</span><b>ضمن العرض</b></div>
           </div>
         </div>
       </section>
@@ -275,13 +271,18 @@ export class WelcomePage {
     { i: 'clock', t: 'ورديات وتقفيل درج', d: 'فتح وردية برصيد فكة، متوقع الدرج لحظيًا، وتقفيل بالفرق بين المتوقع والمعدود.' },
     { i: 'bell', t: 'تنبيهات نقص وانتهاء', d: 'رقم واحد موحّد للأصناف تحت الحد الأدنى والتي قربت تنتهي أو انتهت.' },
     { i: 'shield', t: 'صلاحيات وسجل حركات', d: 'مدير وصيدلي وكاشير وحساب عرض للقراءة فقط، وكل حركة مالية مسجلة بمين وامتى.' },
+    { i: 'cart', t: 'خصومات باعتماد المدير', d: 'خصم على الصنف أو على الفاتورة، وأي خصم فوق الحد المسموح محتاج اعتماد مدير الصيدلية وبيتسجل في السجل.' },
+    { i: 'box', t: 'بيع بالشريط مع FEFO', d: 'تقدر تبيع علبة أو شريط، والنظام بيخصم من أقرب تشغيلية انتهاءً ويوزّع الكمية على أكتر من تشغيلية لو احتاج.' },
+    { i: 'bell', t: 'أصناف سريعة وبحث', d: 'أصناف مفضلة في الكاشير بضغطة، وبحث في الكاشير بالمادة الفعالة والباركود، وبحث أصناف جوّه فاتورة التوريد.' },
+    { i: 'shield', t: 'روشتات وأدوية مراقبة', d: 'علامة على الصنف اللي يحتاج روشتة أو مراقب، منع الصرف من غير تسجيل المريض والطبيب والروشتة، وسجل صرف بالبحث.' },
+    { i: 'chart', t: 'تعاقدات وتأمين', d: 'جهات تعاقد بنسبة تحمل وحد أقصى للمطالبة، ومسودة مطالبة مربوطة بالفاتورة بتحمل العميل وقيمة الجهة.' },
     { i: 'download', t: 'نسخ احتياطي واستعادة', d: 'نسخة يومية تلقائية على السيرفر، وتنزيل نسخة، واستعادة بضغطة مع تسجيلها في السجل.' },
     { i: 'chart', t: 'تقارير أرباح', d: 'مبيعات اليوم والفترة، أعلى الأصناف، الربح التقديري، والنواقص.' },
   ];
 
   plans: Plan[] = [
     {
-      key: 'basic', name: 'أساسي', install: 2500, monthly: 400, wa: WA_BASIC,
+      key: 'basic', name: 'أساسي', install: 0, monthly: 0, wa: WA_BASIC,
       points: [
         'محطة واحدة',
         'بيع وباركود ومخزون بالتشغيلات والصلاحية',
@@ -292,7 +293,7 @@ export class WelcomePage {
       ],
     },
     {
-      key: 'mid', name: 'متوسط', install: 3500, monthly: 600, wa: WA_MID,
+      key: 'mid', name: 'متوسط', install: 0, monthly: 0, wa: WA_MID,
       points: [
         'كل اللي في الأساسي + محطتين',
         'آجل وعملاء وكشف حساب',
@@ -303,7 +304,7 @@ export class WelcomePage {
       ],
     },
     {
-      key: 'full', name: 'كامل', install: 5000, monthly: 900, wa: WA_FULL,
+      key: 'full', name: 'كامل', install: 0, monthly: 0, wa: WA_FULL,
       points: [
         'كل اللي في المتوسط',
         'فروع متعددة',

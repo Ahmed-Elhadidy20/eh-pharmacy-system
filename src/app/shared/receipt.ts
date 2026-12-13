@@ -38,8 +38,8 @@ import { fmtDateTime, money, paymentLabel } from '../core/util';
       <div class="row between r-total"><span>الإجمالي</span><span>{{ total }}</span></div>
       <div class="row between"><span>طريقة الدفع</span><span>{{ payLabel }}</span></div>
       @if (sale.payment === 'cash') {
-        <div class="row between"><span>المدفوع</span><span>{{ sale.paid }}</span></div>
-        <div class="row between"><span>الباقي</span><span>{{ sale.change }}</span></div>
+        <div class="row between"><span>المستلم من العميل</span><span>{{ tendered }}</span></div>
+        <div class="row between"><span>الباقي للعميل</span><span>{{ change }}</span></div>
       }
       <div class="r-line"></div>
       <div class="r-center tiny">{{ settings.receiptFooter }}</div>
@@ -53,4 +53,11 @@ export class ReceiptView {
   get when(): string { return fmtDateTime(this.sale.createdAt); }
   get total(): string { return money(this.sale.total); }
   get payLabel(): string { return paymentLabel(this.sale.payment); }
+  /** اللي اتمنح فعليًا من العميل: مجموع الدفعات، أو المدفوع + الباقي للفواتير القديمة */
+  get tendered(): string {
+    const pays = this.sale.payments ?? [];
+    const sum = pays.reduce((a, p) => a + p.amount, 0);
+    return money(pays.length ? sum : (this.sale.paid || 0) + (this.sale.change || 0));
+  }
+  get change(): string { return money(this.sale.change || 0); }
 }

@@ -216,8 +216,8 @@ interface RetGroup {
                     <td class="tiny muted">{{ batchNo(l.batchId) }}</td>
                     <td class="tiny muted">{{ batchExpiry(l.batchId) }}</td>
                     <td class="num">{{ l.qty }}</td>
-                    <td class="num">{{ moneyShort(l.price) }}</td>
-                    <td class="num">{{ moneyShort(l.qty * l.price) }}</td>
+                    <td class="num">{{ money(l.price) }}</td>
+                    <td class="num">{{ money(l.netTotal ?? l.qty * l.price) }}</td>
                   </tr>
                 }
               </tbody>
@@ -291,10 +291,10 @@ interface RetGroup {
                 <div class="grow">
                   <div class="small" style="font-weight:700">{{ g.name }}</div>
                   <div class="tiny muted">
-                    اتباع {{ g.sold }} — اترجع {{ g.returned }} — المتاح <b>{{ g.available }}</b> — سعر الفاتورة {{ moneyShort(g.price) }}
+                    اتباع {{ g.sold }} — اترجع {{ g.returned }} — المتاح <b>{{ g.available }}</b> — السعر قبل الخصم {{ money(g.price) }}
                   </div>
                   @if (g.currentPrice !== undefined && g.currentPrice !== g.price) {
-                    <div class="tiny" style="color:#b45309">سعر الصنف الحالي {{ moneyShort(g.currentPrice) }} — المرتجع هيتحسب بسعر الفاتورة {{ moneyShort(g.price) }}</div>
+                    <div class="tiny" style="color:#b45309">سعر الصنف الحالي {{ money(g.currentPrice) }} — المرتجع هيتحسب بعد خصومات الفاتورة الأصلية</div>
                   }
                 </div>
                 <input class="ret-qty num" type="number" min="0" [max]="g.available" [ngModel]="retQty()[g.itemId] || 0" (ngModelChange)="setRetQty(g.itemId, $event)">
@@ -311,7 +311,7 @@ interface RetGroup {
             </div>
           </div>
           <div class="modal-foot">
-            <button class="btn" [disabled]="!returnTotal() || !!retError()" (click)="confirmReturn()">تأكيد المرتجع</button>
+            <button class="btn" [disabled]="!hasReturnQuantity() || !!retError()" (click)="confirmReturn()">تأكيد المرتجع</button>
             <button class="btn ghost" (click)="returnSale.set(null)">إلغاء</button>
           </div>
         </div>
@@ -538,10 +538,12 @@ export class InvoicesPage {
     return '';
   });
 
+  hasReturnQuantity() { return this.retGroups().some(g => (this.retQty()[g.itemId] || 0) > 0); }
+
   returnTotal(): number {
     const s = this.returnSale();
     if (!s) return 0;
-    return this.retGroups().reduce((a, g) => a + Math.min(this.retQty()[g.itemId] || 0, g.available) * g.price, 0);
+    return this.retGroups().reduce((a, g) => a + this.db.refundForLine(s, g.itemId, g.returned, Math.min(this.retQty()[g.itemId] || 0, g.available)), 0);
   }
 
   confirmReturn() {

@@ -1,6 +1,7 @@
 import { computed, Injectable, signal } from '@angular/core';
-import { collection, doc, getDoc, getDocs, onSnapshot, query, runTransaction, Unsubscribe, where, writeBatch } from 'firebase/firestore';
+import { collection, doc, Firestore, getDoc, getDocs, onSnapshot, query, runTransaction, Unsubscribe, where, writeBatch } from 'firebase/firestore';
 import { fbDb } from './firebase';
+import { DiscountMode, discountLimit, quoteDiscounts, refundAmount } from './discounts';
 import { buildSeed, SEED_VERSION } from './seed';
 import {
   AuditEntry, BackupMeta, Batch, CartLine, Customer, CustomerPayment, DbState, Item, PaymentMethod, PayLine, Purchase, PurchaseLine,
@@ -402,8 +403,9 @@ export class Db {
       for (const l of s.lines) {
         const cur = map.get(l.itemId) ?? { itemId: l.itemId, name: l.name, qty: 0, revenue: 0, profit: 0 };
         cur.qty += l.qty;
-        cur.revenue += l.qty * l.price;
-        cur.profit += l.qty * (l.price - l.cost);
+        const net = l.netTotal ?? l.qty * l.price;
+        cur.revenue += net;
+        cur.profit += net - l.qty * l.cost;
         map.set(l.itemId, cur);
       }
     }
@@ -511,29 +513,11 @@ export class Db {
   }
 
   // ---------- البيع ----------
-  /** رقم الفاتورة بيتحدد من السيرفر بمعاملة ذرية — مستحيل يتكرر حتى لو اتنين باعوا في نفس اللحظة */
-  async nextInvoiceNo(): Promise<string> {
-    const ref = this.storeDoc('settings', SETTINGS_DOC);
-    let seq = 0;
-    try {
-      seq = await runTransaction(fbDb, async tx => {
-        const snap = await tx.get(ref);
-        const cur = snap.exists() ? Number((snap.data() as { invoiceSeq?: number }).invoiceSeq ?? 1) : 1;
-        const next = Number.isFinite(cur) && cur > 0 ? cur : 1;
-        tx.set(ref, { invoiceSeq: next + 1 }, { merge: true });
-        return next;
-      });
-    } catch {
-      throw new Error('تعذر تحديد رقم فاتورة فريد من السيرفر — اتأكد من الاتصال وجرب تاني');
-    }
-    const d = new Date();
-    const tag = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}`;
-    return `INV-${tag}-${String(seq).padStart(4, '0')}`;
-  }
-
   async sell(input: {
     lines: CartLine[];
     discount: number;
+    discountMode?: DiscountMode;
+    approveDiscount?: (write: (db: Firestore, manager: { userId: string; userName: string }) => Promise<Sale>) => Promise<Sale>;
     payments: PayLine[];
     customerName?: string;
     customerId?: string;
@@ -542,12 +526,19 @@ export class Db {
     userName: string;
   }): Promise<Sale> {
     const st = this.state();
+    const storeId = this.storeId;
+    if (!this.writable || !storeId) throw new Error('الحساب غير مسموح له بالبيع');
     if (!input.lines.length) throw new Error('السلة فاضية');
+
+    const quote = quoteDiscounts(input.lines, input.discount, input.discountMode ?? 'amount');
+    const limit = discountLimit(st.settings.discountLimitPercent);
+    const needsApproval = quote.overLimit(limit);
+    if (needsApproval && !input.approveDiscount) throw new Error('الخصم فوق الحد المسموح. اطلب اعتماد المدير.');
 
     const pays: PayLine[] = (input.payments ?? [])
       .filter(p => p && p.amount > 0)
       .map(p => ({ method: p.method, amount: round2(p.amount) }));
-    if (!pays.length && !input.customerId) throw new Error('حدد طريقة الدفع والمبلغ');
+    if (!pays.length && !input.customerId && quote.total > 0) throw new Error('حدد طريقة الدفع والمبلغ');
 
     const batches = st.batches.map(b => ({ ...b }));
     const lines: SaleLine[] = [];
@@ -588,7 +579,8 @@ export class Db {
         qty: cl.qty,
         price: cl.price,
         cost: cost / cl.qty,
-        discount: 0,
+        discount: round2(cl.qty * cl.price - quote.net[lines.length]),
+        netTotal: quote.net[lines.length],
         unit: cl.unit ?? 'pack',
         stockUnits: needUnits,
         unitLabel: cl.unit === 'unit' ? (item.smallUnit || 'وحدة') : item.unit,
@@ -596,9 +588,7 @@ export class Db {
       });
     }
 
-    const subtotal = round2(lines.reduce((a, l) => a + l.qty * l.price, 0));
-    const discount = Math.min(Math.max(0, input.discount || 0), subtotal);
-    const total = round2(Math.max(0, subtotal - discount));
+    const { gross: subtotal, discount, total } = quote;
     const tendered = round2(pays.reduce((a, p) => a + p.amount, 0));
     const cashTendered = pays.filter(p => p.method === 'cash').reduce((a, p) => a + p.amount, 0);
     if (tendered > total && cashTendered < tendered) {
@@ -611,42 +601,79 @@ export class Db {
     }
     const payment: PaymentMethod = creditPart > 0 ? 'credit' : (pays[0]?.method ?? 'cash');
 
-    const invoiceNo = await this.nextInvoiceNo();
-    const sale: Sale = {
-      id: uid('sale-'),
-      invoiceNo,
-      lines,
-      subtotal,
-      discount,
-      total,
-      payment,
-      paid,
-      change: round2(Math.max(0, tendered - total)),
-      payments: pays,
-      customerName: input.customerId ? this.customer(input.customerId)?.name : (input.customerName?.trim() || undefined),
-      customerId: input.customerId,
-      createdAt: new Date().toISOString(),
-      userId: input.userId,
-      userName: input.userName,
-      status: 'completed',
-      returnedTotal: 0,
-      shiftId: input.shiftId,
+    const write = (db: Firestore, manager?: { userId: string; userName: string }): Promise<Sale> => {
+      if (this.storeId !== storeId || !this.writable) throw new Error('الجلسة اتغيرت. راجع السلة وسجّل الدخول تاني.');
+      const discountApproval = manager ? { ...manager, at: new Date().toISOString(), amount: quote.discount, limitPercent: limit } : undefined;
+      const path = doc(db, 'stores', storeId);
+      const settingsRef = doc(path, 'settings', SETTINGS_DOC);
+      const priorBatches = new Map(st.batches.map(b => [b.id, b]));
+      const changedBatches = batches.filter(b => b.qty !== priorBatches.get(b.id)?.qty)
+        .map(b => ({ batch: b, ref: doc(path, 'batches', b.id) }));
+      const saleId = uid('sale-');
+      const saleRef = doc(path, 'invoices', saleId);
+      return runTransaction(db, async tx => {
+        const [settingsSnap, ...batchSnaps] = await Promise.all([tx.get(settingsRef), ...changedBatches.map(b => tx.get(b.ref))]);
+        const remoteSettings = settingsSnap.data();
+        if (!remoteSettings) throw new Error('إعدادات الصيدلية مش موجودة. كلم المدير.');
+        if (discountLimit(remoteSettings['settings']?.discountLimitPercent) !== limit) throw new Error('حد الخصم اتغير. راجع الإجمالي وحاول تاني.');
+        changedBatches.forEach(({ batch }, i) => {
+          const live = batchSnaps[i].data();
+          const prior = priorBatches.get(batch.id);
+          if (!live || !prior || live['qty'] !== prior.qty || live['expiry'] !== prior.expiry ||
+            live['buyPrice'] !== prior.buyPrice || live['itemId'] !== prior.itemId || daysUntil(prior.expiry) < 0) {
+            throw new Error('رصيد المخزون اتغير. راجع السلة وحاول تاني.');
+          }
+        });
+        const seq = Number(remoteSettings['invoiceSeq'] ?? 1);
+        if (!Number.isSafeInteger(seq) || seq < 1) throw new Error('عداد الفواتير غير صالح. كلم المدير.');
+        const date = new Date();
+        const tag = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}`;
+        const invoiceNo = `INV-${tag}-${String(seq).padStart(4, '0')}`;
+        const sale: Sale = {
+          id: saleId,
+          invoiceNo,
+          lines,
+          subtotal,
+          discount,
+          total,
+          payment,
+          paid,
+          change: round2(Math.max(0, tendered - total)),
+          payments: pays,
+          customerName: input.customerId ? this.customer(input.customerId)?.name : (input.customerName?.trim() || undefined),
+          customerId: input.customerId,
+          createdAt: new Date().toISOString(),
+          userId: input.userId,
+          userName: input.userName,
+          status: 'completed',
+          returnedTotal: 0,
+          ...(discountApproval ? { discountApproval } : {}),
+          shiftId: input.shiftId,
+        };
+
+        const aud = this.makeAudit(
+          'sale', 'invoice', sale.invoiceNo,
+          `بيع ${lines.length} صنف بمبلغ ${total} (${payment === 'credit' ? 'آجل' : 'مدفوع'})` +
+            (discount ? `، خصم ${discount} ج.م` : '') +
+            (pays.length > 1 ? ` — دفع مقسم: ${pays.map(p => `${paymentLabel(p.method)} ${p.amount}`).join(' + ')}` : ''),
+          input.userName, input.userId, total,
+        );
+
+        const approvalAudit = discountApproval ? [this.makeAudit(
+          'sale.discount.approve', 'invoice', sale.invoiceNo,
+          `اعتماد خصم ${discount} ج.م على فاتورة ${sale.invoiceNo} (الحد ${limit}٪)، الكاشير: ${input.userName}`,
+          discountApproval.userName, discountApproval.userId, discountApproval.amount,
+        )].map(entry => ({ ...entry, id: saleId + '-approval', at: discountApproval.at, invoiceId: saleId, cashierId: input.userId })) : [];
+        tx.update(settingsRef, { invoiceSeq: seq + 1 });
+        for (const { batch, ref } of changedBatches) tx.update(ref, { qty: batch.qty });
+        tx.set(saleRef, JSON.parse(JSON.stringify(sale)));
+        for (const entry of [aud, ...approvalAudit]) {
+          tx.set(doc(path, 'audit', entry.id), JSON.parse(JSON.stringify(entry)));
+        }
+        return sale;
+      });
     };
-
-    const aud = this.makeAudit(
-      'sale', 'invoice', sale.invoiceNo,
-      `بيع ${lines.length} صنف بمبلغ ${total} (${payment === 'credit' ? 'آجل' : 'مدفوع'})` +
-        (pays.length > 1 ? ` — دفع مقسم: ${pays.map(p => `${paymentLabel(p.method)} ${p.amount}`).join(' + ')}` : ''),
-      input.userName, input.userId, total,
-    );
-
-    this.commit({
-      ...st,
-      batches,
-      sales: [...st.sales, sale],
-      audit: [aud, ...st.audit],
-    });
-    return sale;
+    return needsApproval ? input.approveDiscount!(write) : write(fbDb);
   }
 
   /** المبلغ النقدي الفعلي اللي دخل الدرج من فاتورة */
@@ -904,6 +931,26 @@ export class Db {
   }
 
   // ---------- المرتجعات ----------
+  refundForLine(sale: Sale, itemId: string, alreadyReturned: number, qty: number): number {
+    let prior = 0;
+    const gross = sale.lines.reduce((sum, l) => sum + round2(l.qty * l.price), 0);
+    let left = qty;
+    let skip = alreadyReturned;
+    let result = 0;
+    for (const line of sale.lines) {
+      const next = round2(prior + round2(line.qty * line.price));
+      const net = line.netTotal ?? (gross ? round2(sale.total * next / gross) - round2(sale.total * prior / gross) : 0);
+      prior = next;
+      if (line.itemId !== itemId || left <= 0) continue;
+      const start = Math.min(skip, line.qty);
+      skip -= start;
+      const part = Math.min(left, line.qty - start);
+      result += refundAmount(net, line.qty, start, part);
+      left -= part;
+    }
+    return round2(result);
+  }
+
   createReturn(
     saleId: string,
     reqLines: Array<{ itemId: string; qty: number }>,
@@ -949,17 +996,19 @@ export class Db {
       const stockQty = round2(rl.qty * (line.unit === 'unit' ? 1 : perBoxR));
       batch.qty = round2(batch.qty + stockQty);
       const nowItem = this.item(rl.itemId);
+      const refund = this.refundForLine(sale, rl.itemId, prev, rl.qty);
       return {
         itemId: rl.itemId,
         name: line.name,
         batchId: batch.id,
         qty: rl.qty,
-        price: line.price,
+        price: line.netTotal === undefined ? (line.price * (sale.subtotal ? sale.total / sale.subtotal : 0)) : line.netTotal / line.qty,
+        total: refund,
         currentPrice: nowItem ? nowItem.sellPrice : undefined,
       };
     });
 
-    const total = lines.reduce((a, l) => a + l.qty * l.price, 0);
+    const total = round2(lines.reduce((a, l) => a + (l.total ?? l.qty * l.price), 0));
     const doc: ReturnDoc = {
       id: uid('ret-'),
       saleId,
@@ -973,7 +1022,8 @@ export class Db {
       refundMethod: opts?.refundMethod ?? 'cash',
     };
 
-    const returnedTotal = sale.returnedTotal + total;
+    if (round2(sale.returnedTotal + total) > sale.total) throw new Error('قيمة المرتجعات تتجاوز صافي الفاتورة بعد الخصم');
+    const returnedTotal = round2(sale.returnedTotal + total);
     const sales = st.sales.map(s => s.id === saleId
       ? { ...s, returnedTotal, status: (returnedTotal >= s.total ? 'returned' : 'partial') as Sale['status'] }
       : s);

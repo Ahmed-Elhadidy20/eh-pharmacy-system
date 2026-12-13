@@ -26,15 +26,15 @@ import { fmtDateTime, money, paymentLabel } from '../core/util';
             <tr>
               <td>{{ l.name }}</td>
               <td class="center">{{ l.qty }}</td>
-              <td class="center">{{ l.price }}</td>
-              <td class="center">{{ l.qty * l.price }}</td>
+              <td class="center">{{ money(l.price) }}</td>
+              <td class="center">{{ money(l.netTotal ?? (l.qty * l.price)) }}</td>
             </tr>
           }
         </tbody>
       </table>
       <div class="r-line"></div>
-      <div class="row between"><span>الإجمالي قبل الخصم</span><span>{{ sale.subtotal }}</span></div>
-      @if (sale.discount) { <div class="row between"><span>الخصم</span><span>-{{ sale.discount }}</span></div> }
+      <div class="row between"><span>الإجمالي قبل الخصم</span><span>{{ money(sale.subtotal) }}</span></div>
+      @if (sale.discount) { <div class="row between"><span>الخصم</span><span>-{{ money(sale.discount) }}</span></div> }
       <div class="row between r-total"><span>الإجمالي</span><span>{{ total }}</span></div>
       <div class="row between"><span>طريقة الدفع</span><span>{{ payLabel }}</span></div>
       @if (sale.payment === 'cash') {
@@ -47,6 +47,7 @@ import { fmtDateTime, money, paymentLabel } from '../core/util';
   `,
 })
 export class ReceiptView {
+  money = money;
   @Input({ required: true }) sale!: Sale;
   @Input({ required: true }) settings!: Settings;
   get when(): string { return fmtDateTime(this.sale.createdAt); }

@@ -3,6 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
 import { BackupMeta, Role, Settings, User } from '../core/models';
+import { discountLimit } from '../core/discounts';
 import { fmtDateTime, roleLabel, uid } from '../core/util';
 import { Icon } from '../shared/icon';
 import { Toast } from '../core/toast';
@@ -31,6 +32,9 @@ import { Toast } from '../core/toast';
               <div><div class="tiny muted">التليفون</div><b class="num">{{ settings().phone || '—' }}</b></div>
               <div><div class="tiny muted">العنوان</div><b>{{ settings().address || '—' }}</b></div>
               <div><div class="tiny muted">تنبيه الصلاحية قبل</div><b>{{ settings().expiryAlertDays }} يوم</b></div>
+              <div><div class="tiny muted">حد الخصم قبل موافقة المدير</div><b>{{ effectiveDiscountLimit(settings().discountLimitPercent) }}٪</b>
+                <p class="tiny muted">فوق الحد، شاشة البيع بتطلب بيانات دخول المدير وبتسجل اعتماده. ده ضابط داخل التطبيق، مش منع من السيرفر. التحقق الإلزامي محتاج خلفية موثوقة، زي Firebase Functions على خطة Blaze.</p>
+              </div>
               <div class="full"><div class="tiny muted">تذييل الإيصال</div><b>{{ settings().receiptFooter || '—' }}</b></div>
             </div>
           } @else {
@@ -40,6 +44,7 @@ import { Toast } from '../core/toast';
               <div class="field full"><label>العنوان</label><input [(ngModel)]="storeForm.address"></div>
               <div class="field full"><label>تذييل الإيصال</label><input [(ngModel)]="storeForm.receiptFooter"></div>
               <div class="field"><label>تنبيه الصلاحية قبل (أيام)</label><input type="number" min="7" [(ngModel)]="storeForm.expiryAlertDays"></div>
+              <div class="field"><label for="discount-limit">حد الخصم قبل موافقة المدير (%)</label><input id="discount-limit" type="number" min="0" max="100" step="0.01" [(ngModel)]="storeForm.discountLimitPercent" placeholder="10"></div>
             </div>
             <div class="row" style="margin-top:14px">
               <button class="btn" (click)="saveStore()">حفظ</button>
@@ -307,6 +312,8 @@ export class SettingsPage {
 
   seeded = computed(() => `${fmtDateTime(this.db.data().seededAt)} (${this.db.seedAgeDays()} يوم)`);
 
+  effectiveDiscountLimit = discountLimit;
+
   startEditStore() {
     this.storeForm = { ...this.settings() };
     this.editingStore.set(true);
@@ -314,7 +321,7 @@ export class SettingsPage {
 
   saveStore() {
     if (!this.storeForm.storeName.trim()) { this.toast.show('اسم الصيدلية مطلوب', 'err'); return; }
-    this.db.updateSettings({ ...this.storeForm, expiryAlertDays: Math.max(7, +this.storeForm.expiryAlertDays || 90) });
+    this.db.updateSettings({ ...this.storeForm, expiryAlertDays: Math.max(7, +this.storeForm.expiryAlertDays || 90), discountLimitPercent: discountLimit(this.storeForm.discountLimitPercent) });
     this.editingStore.set(false);
     this.toast.show('تم حفظ بيانات الصيدلية', 'ok');
   }

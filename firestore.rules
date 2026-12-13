@@ -1,0 +1,153 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() {
+      return signedIn() ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data : null;
+    }
+    function activeUser() { return signedIn() && me().get('active', true) != false; }
+    function myStore() { return activeUser() ? me().get('storeId', '') : ''; }
+    function myRole() { return activeUser() ? me().role : ''; }
+    // كل حاجة تحت صيدلية واحدة: العضوية في نفس الـstoreId شرط قبل أي قراءة أو كتابة
+    function inStore(storeId) { return activeUser() && myStore() != '' && myStore() == storeId; }
+    function isAdminIn(storeId) { return inStore(storeId) && myRole() == 'admin'; }
+    function canOperateIn(storeId) { return inStore(storeId) && (myRole() == 'admin' || myRole() == 'pharmacist'); }
+    function canSellIn(storeId) { return inStore(storeId) && (myRole() == 'admin' || myRole() == 'pharmacist' || myRole() == 'cashier'); }
+
+    // المستخدمين: كل واحد يقرأ ملفه، ومدير الصيدلية يقرأ/يكتب مستخدمين صيدليته بس
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid ||
+        (activeUser() && myRole() == 'admin' && resource.data.storeId == myStore()));
+      allow create: if activeUser() && myRole() == 'admin' && request.resource.data.storeId == myStore();
+      allow update: if activeUser() && myRole() == 'admin' && resource.data.storeId == myStore() && request.resource.data.storeId == myStore();
+      allow delete: if false;
+    }
+
+    match /stores/{storeId} {
+      allow read: if inStore(storeId);
+
+      match /items/{id} {
+        allow read: if inStore(storeId);
+        allow create, update: if canOperateIn(storeId);
+        allow delete: if isAdminIn(storeId);
+      }
+      match /batches/{id} {
+        allow read: if inStore(storeId);
+        allow create, delete: if canOperateIn(storeId);
+        allow update: if canOperateIn(storeId) ||
+          (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty']));
+      }
+      function discountLimit() {
+        return get(/databases/$(database)/documents/stores/$(storeId)/settings/main)
+          .data.get('settings', {}).get('discountLimitPercent', 10);
+      }
+      function validInvoiceMoney(sale) {
+        return sale.subtotal is number && sale.discount is number && sale.total is number
+          && sale.subtotal >= 0 && sale.discount >= 0 && sale.discount <= sale.subtotal && sale.total >= 0
+          && (sale.total + sale.discount - sale.subtotal) < 0.000001
+          && (sale.total + sale.discount - sale.subtotal) > -0.000001;
+      }
+      function requiresDiscountApproval(sale) {
+        return sale.discount * 100 > sale.subtotal * discountLimit() + 0.000001;
+      }
+      function validApproval(id, sale) {
+        let a = sale.discountApproval;
+        let log = getAfter(/databases/$(database)/documents/stores/$(storeId)/audit/$(id + '-approval')).data;
+        return a.userId == request.auth.uid && a.amount == sale.discount
+          && a.limitPercent == discountLimit() && a.at == log.at && a.userName == log.userName
+          && log.userId == request.auth.uid && log.action == 'sale.discount.approve'
+          && log.invoiceId == id && log.entityRef == sale.invoiceNo
+          && log.amount == sale.discount && log.cashierId == sale.userId;
+      }
+
+      match /invoices/{id} {
+        allow read: if inStore(storeId);
+        allow create: if canSellIn(storeId) && validInvoiceMoney(request.resource.data) && (
+          (!requiresDiscountApproval(request.resource.data)
+            && !('discountApproval' in request.resource.data)
+            && (request.resource.data.userId == request.auth.uid || isAdminIn(storeId))) ||
+          (isAdminIn(storeId) && 'discountApproval' in request.resource.data && validApproval(id, request.resource.data))
+        );
+        allow update: if isAdminIn(storeId) ||
+          (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedTotal']));
+        allow delete: if isAdminIn(storeId);
+      }
+      match /returns/{id} {
+        allow read: if inStore(storeId);
+        allow create: if canSellIn(storeId);
+        allow update, delete: if isAdminIn(storeId);
+      }
+      match /suppliers/{id} {
+        allow read: if inStore(storeId);
+        allow create, update: if canOperateIn(storeId);
+        allow delete: if isAdminIn(storeId);
+      }
+      match /purchases/{id} {
+        allow read: if canOperateIn(storeId);
+        allow create, update: if canOperateIn(storeId);
+        allow delete: if isAdminIn(storeId);
+      }
+      match /customers/{id} {
+        allow read: if inStore(storeId);
+        allow create, update: if canSellIn(storeId);
+        allow delete: if isAdminIn(storeId);
+      }
+      match /customerPayments/{id} {
+        allow read: if inStore(storeId);
+        allow create: if canSellIn(storeId);
+        allow update, delete: if isAdminIn(storeId);
+      }
+      match /shifts/{id} {
+        allow read: if inStore(storeId);
+        allow create: if canSellIn(storeId);
+        allow update: if isAdminIn(storeId) || canOperateIn(storeId) ||
+          (canSellIn(storeId) && resource.data.userId == request.auth.uid);
+        allow delete: if isAdminIn(storeId);
+      }
+      match /supplierPayments/{id} {
+        allow read: if canOperateIn(storeId);
+        allow create: if canOperateIn(storeId);
+        allow update, delete: if isAdminIn(storeId);
+      }
+      match /supplierReturns/{id} {
+        allow read: if canOperateIn(storeId);
+        allow create: if canOperateIn(storeId);
+        allow update, delete: if isAdminIn(storeId);
+      }
+      match /stocktakes/{id} {
+        allow read: if inStore(storeId);
+        allow create: if canOperateIn(storeId);
+        allow update, delete: if isAdminIn(storeId);
+      }
+      match /audit/{id} {
+        allow read: if canOperateIn(storeId);
+        allow create: if canSellIn(storeId) && (
+          request.resource.data.action != 'sale.discount.approve' || (
+            isAdminIn(storeId)
+            && request.resource.data.userId == request.auth.uid
+            && id == request.resource.data.invoiceId + '-approval'
+            && getAfter(/databases/$(database)/documents/stores/$(storeId)/invoices/$(request.resource.data.invoiceId))
+              .data.discountApproval.userId == request.auth.uid
+          )
+        );
+        allow update, delete: if false;
+      }
+      match /settings/{docId} {
+        allow read: if inStore(storeId);
+        allow create, delete: if isAdminIn(storeId);
+        allow update: if isAdminIn(storeId) ||
+          (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invoiceSeq']));
+      }
+      match /{col}/{docId} {
+        allow read: if inStore(storeId);
+        allow write: if false;
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

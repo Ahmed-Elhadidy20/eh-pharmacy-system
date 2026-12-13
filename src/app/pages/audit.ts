@@ -7,6 +7,7 @@ import { Icon } from '../shared/icon';
 
 const ACTION_LABELS: Record<string, string> = {
   'sale': 'بيع',
+  'sale.discount.approve': 'اعتماد خصم',
   'invoice.void': 'إلغاء فاتورة',
   'invoice.unvoid': 'تراجع عن إلغاء',
   'return': 'مرتجع',

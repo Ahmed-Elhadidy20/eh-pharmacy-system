@@ -1,11 +1,11 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
 import { deleteApp, initializeApp } from 'firebase/app';
 import {
-  createUserWithEmailAndPassword, EmailAuthProvider, getAuth,
+  createUserWithEmailAndPassword, EmailAuthProvider, getAuth, initializeAuth, inMemoryPersistence,
   onAuthStateChanged, reauthenticateWithCredential, signInWithEmailAndPassword, signOut,
   updatePassword, User as FbUser,
 } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, Firestore, getDoc, getDocFromServer, getFirestore, setDoc } from 'firebase/firestore';
 import { emailFor, fbAuth, fbDb, firebaseConfig } from './firebase';
 import { Db } from './store';
 import { Role } from './models';
@@ -148,6 +148,30 @@ export class Auth {
       return err?.message || 'تعذر إنشاء المستخدم';
     } finally {
       try { await deleteApp(secondary); } catch { /* ignore */ }
+    }
+  }
+
+  /** تحقق حساب المدير في جلسة مؤقتة لا تغيّر جلسة الكاشير. */
+  async withDiscountManager<T>(username: string, password: string, write: (db: Firestore, manager: { userId: string; userName: string }) => Promise<T>): Promise<T> {
+    const storeId = this.db.storeId;
+    if (!storeId || !this.user() || !username.trim() || !password) throw new Error('اكتب اسم المستخدم وكلمة مرور المدير');
+    const app = initializeApp(firebaseConfig, 'discount-' + crypto.randomUUID());
+    try {
+      const secondary = initializeAuth(app, { persistence: inMemoryPersistence });
+      const db = getFirestore(app);
+      const manager = await (async () => {
+        try {
+          const { user } = await signInWithEmailAndPassword(secondary, emailFor(username), password);
+          const profile = (await getDocFromServer(doc(db, 'users', user.uid))).data();
+          if (profile?.['role'] !== 'admin' || profile['active'] === false || profile['storeId'] !== storeId) throw new Error();
+          return { userId: user.uid, userName: String(profile['name'] || profile['username'] || user.uid) };
+        } catch {
+          throw new Error('الاعتماد مرفوض. اتأكد من بيانات دخول مدير نشط في نفس الصيدلية ومن الاتصال.');
+        }
+      })();
+      return await write(db, manager);
+    } finally {
+      await deleteApp(app).catch(() => undefined);
     }
   }
 

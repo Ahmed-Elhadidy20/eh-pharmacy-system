@@ -3,6 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
+import { DiscountMode, discountLimit, quoteDiscounts } from '../core/discounts';
 import { CartLine, Customer, Item, PayLine, PaymentMethod, Sale } from '../core/models';
 import { money, moneyShort, round2 } from '../core/util';
 import { Icon } from '../shared/icon';
@@ -100,6 +101,12 @@ import { Toast } from '../core/toast';
               </div>
               <button class="icon-btn" style="color:#b91c1c" (click)="remove(l.itemId)" aria-label="حذف"><app-icon name="trash" [size]="15" /></button>
             </div>
+            <label class="row between tiny" style="margin:0 0 8px">
+              <span>خصم الصنف (%)</span>
+              <input class="disc-input num" type="number" min="0" max="100" step="0.01"
+                [attr.aria-label]="'خصم الصنف ' + nameOf(l.itemId) + ' بالنسبة المئوية'"
+                [ngModel]="l.discount" (ngModelChange)="setLineDiscount(l.itemId, $event)">
+            </label>
           } @empty {
             <div class="empty">
               <span class="big">🛒</span>
@@ -113,10 +120,25 @@ import { Toast } from '../core/toast';
             <span class="muted">الإجمالي قبل الخصم</span>
             <span class="num">{{ money(subtotal()) }}</span>
           </div>
-          <div class="row between small" style="margin-top:6px">
-            <span class="muted">خصم</span>
-            <input class="disc-input num" type="number" min="0" [ngModel]="discount()" (ngModelChange)="discount.set(+$event || 0)">
+          <div class="row between wrap small" style="margin-top:6px">
+            <label for="invoice-discount">خصم الفاتورة بعد خصم الأصناف</label>
+            <div class="row">
+              <select aria-label="نوع خصم الفاتورة" [ngModel]="discountMode()" (ngModelChange)="setDiscountMode($event)">
+                <option value="amount">ج.م</option>
+                <option value="percent">٪</option>
+              </select>
+              <input id="invoice-discount" class="disc-input num" type="number" min="0" step="0.01"
+                [ngModel]="discount()" (ngModelChange)="discount.set(+$event || 0)">
+            </div>
           </div>
+          @if (discountQuote().discount) {
+            <div class="row between small"><span>إجمالي الخصم</span><b>{{ money(discountQuote().discount) }}</b></div>
+          }
+          @if (aboveLimit()) {
+            <div class="notice" role="status">الخصم أكبر من {{ limit() }}٪.
+              البيع بالخصم ده يحتاج بيانات دخول مدير الصيدلية.
+            </div>
+          }
           <div class="row between total-row">
             <span>الإجمالي</span>
             <span class="num">{{ money(total()) }}</span>
@@ -233,6 +255,24 @@ import { Toast } from '../core/toast';
       </button>
     </div>
 
+    @if (approvalOpen()) {
+      <div class="overlay">
+        <form class="modal narrow" (ngSubmit)="checkout(managerName.value, managerPassword.value); managerPassword.value = ''">
+          <div class="modal-head"><h3>اعتماد خصم {{ money(discountQuote().discount) }}</h3></div>
+          <div class="modal-body stack">
+            <div class="field"><label for="manager-name">اسم مستخدم المدير</label><input #managerName id="manager-name" required autocomplete="off"></div>
+            <div class="field"><label for="manager-password">كلمة مرور المدير</label><input #managerPassword id="manager-password" type="password" required autocomplete="off"></div>
+            <div class="tiny muted">الاعتماد للفاتورة دي بس. جلسة الكاشير هتفضل مفتوحة.</div>
+            <p class="tiny muted">حساب المدير في الديمو عام، فالحد هنا للعرض. قبل تسليم التركيب الحقيقي لازم تتغير كلمات مرور حسابات المدير والكاشير وتفضل سرّية.</p>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" type="submit" [disabled]="saving()">اعتماد وإتمام البيع</button>
+            <button class="btn ghost" type="button" (click)="approvalOpen.set(false)" [disabled]="saving()">إلغاء</button>
+          </div>
+        </form>
+      </div>
+    }
+
     @if (lastSale()) {
       <div class="overlay" (click)="closeReceipt()">
         <div class="modal narrow" (click)="$event.stopPropagation()">
@@ -324,6 +364,7 @@ export class PosPage {
   cat = signal('');
   cart = signal<CartLine[]>([]);
   discount = signal(0);
+  discountMode = signal<DiscountMode>('amount');
   payment = signal<PaymentMethod>('cash');
   paid = signal(0);
   customerQuery = signal('');
@@ -332,6 +373,7 @@ export class PosPage {
   split = signal(false);
   rows = signal<PayLine[]>([{ method: 'cash', amount: 0 }]);
   saving = signal(false);
+  approvalOpen = signal(false);
   cartOpen = signal(false);
   lastSale = signal<Sale | null>(null);
 
@@ -355,8 +397,21 @@ export class PosPage {
       .slice(0, 60);
   });
 
-  subtotal = computed(() => this.cart().reduce((a, l) => a + l.qty * l.price, 0));
-  total = computed(() => Math.max(0, this.subtotal() - Math.min(this.discount(), this.subtotal())));
+  discountQuote = computed(() => quoteDiscounts(this.cart(), this.discount(), this.discountMode()));
+  subtotal = computed(() => this.discountQuote().gross);
+  total = computed(() => this.discountQuote().total);
+  limit = computed(() => discountLimit(this.settings().discountLimitPercent));
+  aboveLimit = computed(() => this.discountQuote().overLimit(this.limit()));
+
+  setDiscountMode(mode: DiscountMode) {
+    if (mode !== this.discountMode()) this.discount.set(0);
+    this.discountMode.set(mode);
+  }
+
+  setLineDiscount(id: string, value: number) {
+    const percent = Math.min(100, Math.max(0, Number(value) || 0));
+    this.cart.update(lines => lines.map(l => l.itemId === id ? { ...l, discount: percent } : l));
+  }
   count = computed(() => this.cart().reduce((a, l) => a + l.qty, 0));
   myShift = computed(() => this.db.myOpenShift(this.auth.user()?.id ?? ''));
 
@@ -564,6 +619,7 @@ export class PosPage {
 
   clear() {
     this.cart.set([]);
+    this.setDiscountMode('amount');
     this.discount.set(0);
     this.paid.set(0);
     this.advance.set(0);
@@ -574,8 +630,8 @@ export class PosPage {
     this.payment.set('cash');
   }
 
-  async checkout() {
-    if (!this.cart().length || !this.auth.can('sell')) return;
+  async checkout(managerUsername?: string, managerPassword?: string) {
+    if (this.saving() || !this.cart().length || !this.auth.can('sell')) return;
     const u = this.auth.user();
     if (!u) return;
     if (this.payment() === 'cash' && !this.split() && this.paid() > 0 && this.paid() < this.total() && !this.selectedCustomer()) {
@@ -600,11 +656,20 @@ export class PosPage {
             amount: this.payment() === 'cash' ? round2(this.paid() || this.total()) : this.total(),
           }];
 
+    if (this.aboveLimit() && !this.approvalOpen()) {
+      this.approvalOpen.set(true);
+      return;
+    }
+    const approveDiscount: Parameters<Db['sell']>[0]['approveDiscount'] = managerUsername && managerPassword
+      ? write => this.auth.withDiscountManager(managerUsername, managerPassword, write)
+      : undefined;
     this.saving.set(true);
     try {
       const sale = await this.db.sell({
         lines: this.cart(),
         discount: this.discount(),
+        discountMode: this.discountMode(),
+        approveDiscount,
         payments,
         customerName: this.selectedCustomer()?.name || this.customerQuery(),
         customerId: this.selectedCustomer()?.id,
@@ -612,6 +677,7 @@ export class PosPage {
         userId: u.id,
         userName: u.name,
       });
+      this.approvalOpen.set(false);
       this.lastSale.set(sale);
       this.cartOpen.set(false);
       this.clear();

@@ -2,7 +2,7 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
-import { addDays, downloadCsv, fmtDate, money, moneyShort, paymentLabel, ymd } from '../core/util';
+import { addDays, downloadCsv, fmtDate, fmtDateTime, money, moneyShort, paymentLabel, ymd } from '../core/util';
 import { Icon } from '../shared/icon';
 
 @Component({
@@ -55,6 +55,20 @@ import { Icon } from '../shared/icon';
           <div class="row between"><span class="label">المرتجعات</span><span class="ico" style="background:#fee2e2;color:#b91c1c"><app-icon name="logout" [size]="18" /></span></div>
           <div class="value num" style="color:#b91c1c">{{ moneyShort(returnsTotal()) }}</div>
           <div class="foot">{{ returnsCount() }} عملية مرتجع</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3>الخصومات واعتمادات المدير</h3></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>الفاتورة</th><th>الخصم</th><th>الكاشير</th><th>المدير المعتمد</th><th>وقت الاعتماد</th></tr></thead>
+            <tbody>
+              @for (sale of discountedSales(); track sale.id) {
+                <tr><td>{{ sale.invoiceNo }}</td><td class="num">{{ money(sale.discount) }}</td><td>{{ sale.userName }}</td><td>{{ sale.discountApproval?.userName || '—' }}</td><td>{{ sale.discountApproval ? dateTime(sale.discountApproval.at) : '—' }}</td></tr>
+              } @empty { <tr><td colspan="5">مفيش خصومات في الفترة دي</td></tr> }
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -154,6 +168,8 @@ export class ReportsPage {
   auth = inject(Auth);
 
   money = money;
+  dateTime = fmtDateTime;
+  discountedSales = computed(() => this.sales().filter(s => s.discount > 0));
   moneyShort = moneyShort;
 
   preset = signal<'today' | 'week' | 'month' | 'custom'>('week');

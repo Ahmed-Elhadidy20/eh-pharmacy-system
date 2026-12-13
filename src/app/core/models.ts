@@ -53,6 +53,8 @@ export interface SaleLine {
   unit?: 'pack' | 'unit';
   /** عدد الوحدات الصغرى اللي اتخصمت من المخزون (qty × unitsPerBox لو البيع بالعلبة) */
   stockUnits?: number;
+  /** Net line amount after all discounts; absent on legacy invoices. */
+  netTotal?: number;
   /** اسم الوحدة المباعة وقت البيع (علبة / شريط) */
   unitLabel?: string;
   /** توزيع الكمية على التشغيلات (FEFO) — أساس إلغاء الفاتورة بدقة */
@@ -98,6 +100,8 @@ export interface Sale {
   userName: string;
   status: 'completed' | 'partial' | 'returned' | 'voided';
   returnedTotal: number;
+  /** Demo approval recorded by the current manager during checkout. */
+  discountApproval?: { userId: string; userName: string; at: string; amount: number; limitPercent: number };
   /** الوردية اللي اتعملت فيها الفاتورة */
   shiftId?: string;
   /** الدفع المقسم: أكتر من طريقة في نفس الفاتورة */
@@ -115,6 +119,7 @@ export interface ReturnLine {
   qty: number;
   price: number;         // سعر الفاتورة وقت البيع (هو اللي بيتحسب منه المرتجع)
   currentPrice?: number; // سعر الصنف الحالي وقت المرتجع (للعرض لو اختلف)
+  total?: number;
 }
 
 export interface ReturnDoc {
@@ -240,6 +245,7 @@ export interface Settings {
   receiptFooter: string;
   expiryAlertDays: number;
   taxNote?: string;
+  discountLimitPercent?: number;
 }
 
 export interface StocktakeLine {

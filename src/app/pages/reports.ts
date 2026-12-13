@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
@@ -33,6 +33,12 @@ import { Icon } from '../shared/icon';
         </div>
       }
 
+      @if (preparing()) {
+        <div class="card card-pad row" style="gap:10px;align-items:center">
+          <span class="spin"></span>
+          <span class="small muted">بحمّل فواتير الفترة المختارة قبل ما أعرض الأرقام…</span>
+        </div>
+      } @else {
       <div class="grid kpis">
         <div class="card kpi">
           <div class="row between"><span class="label">إجمالي المبيعات</span><span class="ico"><app-icon name="cart" [size]="18" /></span></div>
@@ -57,6 +63,7 @@ import { Icon } from '../shared/icon';
           <div class="foot">{{ returnsCount() }} عملية مرتجع</div>
         </div>
       </div>
+      }
 
       <div class="card">
         <div class="card-head"><h3>الخصومات واعتمادات المدير</h3></div>
@@ -190,6 +197,19 @@ export class ReportsPage {
   preset = signal<'today' | 'week' | 'month' | 'custom'>('week');
   from = signal(ymd(addDays(new Date(), -6)));
   to = signal(ymd(new Date()));
+  preparing = signal(true);
+
+  constructor() {
+    // أي فترة مختارة: بنتأكد إن فواتيرها كلها محمّلة قبل ما نعرض أرقام
+    effect(() => {
+      const r = this.range();
+      const fromISO = r.from + 'T00:00:00';
+      this.preparing.set(true);
+      this.db.ensureRange('invoices', fromISO)
+        .catch(() => { /* لو فشل التحميل بنعرض اللي عندنا */ })
+        .finally(() => this.preparing.set(false));
+    });
+  }
 
   private range(): { from: string; to: string } {
     const today = new Date();

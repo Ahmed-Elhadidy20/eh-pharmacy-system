@@ -1,8 +1,9 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Db } from '../core/store';
+import { Toast } from '../core/toast';
 import { AuditEntry } from '../core/models';
-import { downloadCsv, fmtDateTime, moneyShort, ymd, addDays } from '../core/util';
+import { downloadCsv, fmtDate, fmtDateTime, moneyShort, ymd, addDays } from '../core/util';
 import { Icon } from '../shared/icon';
 
 const ACTION_LABELS: Record<string, string> = {
@@ -43,6 +44,12 @@ const ACTION_LABELS: Record<string, string> = {
 
       <div class="card">
         <div class="card-head" style="display:grid;gap:10px">
+          <div class="window-bar">
+            <span>{{ windowNote() }}</span>
+            <button class="btn ghost xs" [disabled]="loadingOlder()" (click)="loadOlder()">
+              @if (loadingOlder()) { <span class="spin"></span> } @else { اعرض الأقدم }
+            </button>
+          </div>
           <div class="row wrap" style="gap:10px;align-items:flex-end">
             <div class="search-wrap" style="flex:1">
               <app-icon name="search" [size]="17" />
@@ -100,6 +107,7 @@ const ACTION_LABELS: Record<string, string> = {
     </div>
   `,
   styles: [`
+    .window-bar{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:12px;color:#64748b;background:#fbfbf5;border:1px dashed #e2e8f0;border-radius:10px;padding:6px 10px}
     .search-wrap{display:flex;align-items:center;gap:8px;background:#f8fafa;border:1px solid #e2e8f0;border-radius:11px;padding:0 10px;color:#64748b;min-width:240px}
     .search-wrap input{border:none;background:transparent;padding:9px 0}
     .search-wrap input:focus{box-shadow:none}
@@ -113,9 +121,27 @@ const ACTION_LABELS: Record<string, string> = {
 })
 export class AuditPage {
   private db = inject(Db);
+  private toast = inject(Toast);
 
   moneyShort = moneyShort;
   when = fmtDateTime;
+
+  loadingOlder = signal(false);
+  windowNote() {
+    return `السجل محمّل من ${fmtDate(this.db.loadedFromOf('audit'))} لحد النهاردة — لو محتاج أقدم اضغط «اعرض الأقدم».`;
+  }
+  async loadOlder() {
+    if (this.loadingOlder()) return;
+    this.loadingOlder.set(true);
+    try {
+      const n = await this.db.loadOlder('audit');
+      this.toast.show(n ? `اتحمّل ${n} حركة أقدم` : 'مفيش حركات أقدم', 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.loadingOlder.set(false);
+    }
+  }
 
   query = signal('');
   action = signal('');

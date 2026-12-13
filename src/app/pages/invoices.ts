@@ -77,6 +77,14 @@ interface RetGroup {
               </div>
               <button class="btn ghost sm" (click)="clearFilters()">مسح الفلاتر</button>
             </div>
+            @if (windowNote()) {
+              <div class="window-bar">
+                <span>{{ windowNote() }}</span>
+                <button class="btn ghost xs" [disabled]="loadingOlder()" (click)="loadOlder()">
+                  @if (loadingOlder()) { <span class="spin"></span> } @else { اعرض الأقدم }
+                </button>
+              </div>
+            }
             <div class="sum-bar">
               <span>نتيجة الفلتر: <b>{{ sales().length }}</b> فاتورة</span>
               <span>الإجمالي المالي: <b class="num">{{ money(salesTotal()) }}</b></span>
@@ -331,6 +339,7 @@ interface RetGroup {
     .date-field label{font-size:11px;color:#64748b;font-weight:700}
     .date-field input,.date-field select{width:auto;min-width:120px}
     .sum-bar{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;color:#334155;background:#f1f7f6;border:1px solid #d9ece9;border-radius:11px;padding:8px 12px}
+    .window-bar{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:12px;color:#64748b;background:#fbfbf5;border:1px dashed #e2e8f0;border-radius:10px;padding:6px 10px}
     .sum-bar b{color:#0f766e}
     td .icon-btn{width:30px;height:30px;margin-inline-start:4px}
     .totals{display:flex;flex-direction:column;gap:6px;margin-top:12px;padding:12px;background:#f8fafa;border-radius:12px}
@@ -469,6 +478,27 @@ export class InvoicesPage {
   setTo(v: string) { this.to.set(v); this.page.set(0); }
   setPay(v: string) { this.pay.set(v); this.page.set(0); }
   setStatus(v: string) { this.status.set(v); this.page.set(0); }
+  loadingOlder = signal(false);
+
+  /** ملاحظة إن الفواتير محمّلة لنافذة زمنية مش الكل */
+  windowNote() {
+    const from = this.db.loadedFromOf('invoices');
+    return `الفواتير محمّلة من ${fmtDate(from)} لحد النهاردة — لو محتاج أقدم اضغط «اعرض الأقدم».`;
+  }
+
+  async loadOlder() {
+    if (this.loadingOlder()) return;
+    this.loadingOlder.set(true);
+    try {
+      const n = await this.db.loadOlder('invoices');
+      this.toast.show(n ? `اتحمّل ${n} فاتورة أقدم` : 'مفيش فواتير أقدم', 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.loadingOlder.set(false);
+    }
+  }
+
   clearFilters() { this.query.set(''); this.from.set(''); this.to.set(''); this.pay.set(''); this.status.set(''); this.page.set(0); }
 
   setRQuery(v: string) { this.rQuery.set(v); this.rPage.set(0); }

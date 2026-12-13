@@ -30,6 +30,14 @@ type ArrayKey = keyof typeof COLLECTIONS;
 
 const SETTINGS_DOC = 'main';
 
+/** المجموعات اللي بتكبر كل يوم — بنحمّل منها نافذة زمنية بدل الكل */
+const WINDOWED: Record<string, { field: string }> = {
+  invoices: { field: 'createdAt' },
+  audit: { field: 'at' },
+};
+/** عدد المستندات المحمّلة افتراضيًا من كل مجموعة كبيرة (الأحدث) */
+const WINDOW_SIZE = 300;
+
 @Injectable({ providedIn: 'root' })
 export class Db {
   private state = signal<DbState>(buildSeed());
@@ -37,6 +45,8 @@ export class Db {
   /** آخر نسخة اتكتبت على Firestore (عشان نكتب الفرق بس) */
   private written: Record<string, Map<string, string>> = {};
   private settingsWritten = '';
+  /** بداية النافذة الزمنية المحمّلة لكل مجموعة كبيرة (invoices/audit) */
+  loadedFrom: Record<string, string> = {};
 
   /** الواجهة بتقفل الكتابة لحساب العرض فقط — والقواعد على السيرفر هي اللي بتمنع فعليًا */
   writable = false;
@@ -102,11 +112,22 @@ export class Db {
     const wanted = entries.filter(([key]) => allowed(key));
     const snaps = await Promise.all(wanted.map(([key, col]) => key === 'users'
       ? getDocs(query(collection(fbDb, 'users'), where('storeId', '==', this.storeId)))
-      : getDocs(this.storeCol(col))));
+      : WINDOWED[col]
+        ? getDocs(query(this.storeCol(col), orderBy(WINDOWED[col].field, 'desc'), limit(WINDOW_SIZE)))
+        : getDocs(this.storeCol(col))));
     const next: Partial<Record<ArrayKey, unknown[]>> = {};
     wanted.forEach(([key], idx) => {
       next[key] = snaps[idx].docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
     });
+    for (const [key, col] of wanted) {
+      if (!WINDOWED[col]) continue;
+      const arr = ((next[key] ?? []) as Array<Record<string, unknown>>);
+      const oldest = arr.reduce((m, d) => {
+        const v = String(d[WINDOWED[col].field] ?? '');
+        return v && (!m || v < m) ? v : m;
+      }, '');
+      this.loadedFrom[col] = oldest;
+    }
 
     const sSnap = await getDoc(this.storeDoc('settings', SETTINGS_DOC));
     const sData = (sSnap.exists() ? sSnap.data() : null) as
@@ -161,17 +182,24 @@ export class Db {
       if (col === COLLECTIONS.users && !this.canReadUsers) continue;
       if (col === COLLECTIONS.purchases && !this.canReadPurchases) continue;
       if (col === COLLECTIONS.audit && !this.canReadAudit) continue;
+      const win = WINDOWED[col];
       const colRef = key === 'users'
         ? query(collection(fbDb, 'users'), where('storeId', '==', this.storeId))
-        : this.storeCol(col);
+        : win
+          ? (this.loadedFrom[col]
+            ? query(this.storeCol(col), where(win.field, '>=', this.loadedFrom[col]))
+            : query(this.storeCol(col), orderBy(win.field, 'desc'), limit(WINDOW_SIZE)))
+          : this.storeCol(col);
       this.subs.push(onSnapshot(
         colRef,
         snap => {
           const arr = snap.docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
+          // المجموعات الكبيرة: بنضيف/بنحدّث اللي في النافذة ونسيب الأقدم المحمّل زي ما هو
+          const merged = win ? this.mergeById((this.state() as unknown as Record<string, Array<{ id: string }>>)[key] ?? [], arr) : arr;
           const m = new Map<string, string>();
-          for (const e of arr) m.set(e['id'] as string, JSON.stringify(this.clean(e)));
+          for (const e of merged) m.set(e['id'] as string, JSON.stringify(this.clean(e)));
           this.written[col] = m;
-          this.state.set({ ...this.state(), [key]: arr } as DbState);
+          this.state.set({ ...this.state(), [key]: merged } as DbState);
         },
         () => { /* مفيش صلاحية قراءة لهذه المجموعة */ },
       ));
@@ -204,6 +232,62 @@ export class Db {
       },
       () => { /* ignore */ },
     ));
+  }
+
+  private mergeById<T extends { id: string }>(base: T[], incoming: T[]): T[] {
+    const map = new Map<string, T>();
+    for (const e of base) map.set(e.id, e);
+    for (const e of incoming) map.set(e.id, e);
+    return Array.from(map.values());
+  }
+
+  /** تحميل دفعة أقدم من مجموعة كبيرة (فواتير/سجل) */
+  async loadOlder(col: 'invoices' | 'audit'): Promise<number> {
+    const win = WINDOWED[col];
+    if (!win) return 0;
+    const oldest = this.loadedFrom[col];
+    const q = oldest
+      ? query(this.storeCol(col), where(win.field, '<', oldest), orderBy(win.field, 'desc'), limit(WINDOW_SIZE))
+      : query(this.storeCol(col), orderBy(win.field, 'desc'), limit(WINDOW_SIZE));
+    const snap = await getDocs(q);
+    const docs = snap.docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
+    if (!docs.length) return 0;
+    const key = (Object.entries(COLLECTIONS).find(([, c]) => c === col)?.[0] ?? col) as ArrayKey;
+    const current = (this.state() as unknown as Record<string, Array<{ id: string }>>)[key] ?? [];
+    const merged = this.mergeById(current, docs as unknown as Array<{ id: string }>);
+    const earliest = docs.reduce((m, d) => {
+      const v = String((d as Record<string, unknown>)[win.field] ?? '');
+      return v && (!m || v < m) ? v : m;
+    }, oldest ?? '');
+    this.loadedFrom[col] = earliest;
+    this.state.set({ ...this.state(), [key]: merged } as DbState);
+    const m = new Map<string, string>();
+    for (const e of merged) m.set(e.id, JSON.stringify(this.clean(e as Record<string, unknown>)));
+    this.written[col] = m;
+    return docs.length;
+  }
+
+  /** ضمان إن كل بيانات الفترة دي محمّلة قبل أي حساب (تقارير مثلًا) */
+  async ensureRange(col: 'invoices' | 'audit', fromISO: string): Promise<void> {
+    const win = WINDOWED[col];
+    if (!win) return;
+    const oldest = this.loadedFrom[col];
+    if (oldest && fromISO >= oldest) return;
+    const snap = await getDocs(query(this.storeCol(col), where(win.field, '>=', fromISO)));
+    const docs = snap.docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
+    const key = (Object.entries(COLLECTIONS).find(([, c]) => c === col)?.[0] ?? col) as ArrayKey;
+    const current = (this.state() as unknown as Record<string, Array<{ id: string }>>)[key] ?? [];
+    const merged = this.mergeById(current, docs as unknown as Array<{ id: string }>);
+    if (!oldest || fromISO < oldest) this.loadedFrom[col] = fromISO;
+    this.state.set({ ...this.state(), [key]: merged } as DbState);
+    const m = new Map<string, string>();
+    for (const e of merged) m.set(e.id, JSON.stringify(this.clean(e as Record<string, unknown>)));
+    this.written[col] = m;
+  }
+
+  /** بداية النافذة المحمّلة لمجموعة كبيرة */
+  loadedFromOf(col: 'invoices' | 'audit'): string {
+    return this.loadedFrom[col] ?? '';
   }
 
   unlisten() {
@@ -249,8 +333,12 @@ export class Db {
         if (prev.get(id) !== json) ops.push({ path: `${col}/${id}`, data: JSON.parse(json) as Record<string, unknown> });
       }
       if (!force) {
-        for (const id of prev.keys()) {
-          if (!map.has(id)) ops.push({ path: `${col}/${id}` });
+        // الفواتير والسجل عمرهم ما بيتحذفوا من التطبيق (إلغاء/عكس بالحركة) —
+        // وكمان هم محمّلين بنافذة، فمينفعش نعتبر اللي بره النافذة محذوف
+        if (!WINDOWED[col]) {
+          for (const id of prev.keys()) {
+            if (!map.has(id)) ops.push({ path: `${col}/${id}` });
+          }
         }
       }
     }

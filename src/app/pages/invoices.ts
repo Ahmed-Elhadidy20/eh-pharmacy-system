@@ -215,7 +215,7 @@ interface RetGroup {
                     <td>{{ l.name }}</td>
                     <td class="tiny muted">{{ batchNo(l.batchId) }}</td>
                     <td class="tiny muted">{{ batchExpiry(l.batchId) }}</td>
-                    <td class="num">{{ l.qty }}</td>
+                    <td class="num">{{ l.qty }}@if (l.unitLabel) { <span class="tiny muted"> {{ l.unitLabel }}</span> }</td>
                     <td class="num">{{ money(l.price) }}</td>
                     <td class="num">{{ money(l.netTotal ?? l.qty * l.price) }}</td>
                   </tr>

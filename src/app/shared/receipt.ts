@@ -25,7 +25,7 @@ import { fmtDateTime, money, paymentLabel } from '../core/util';
           @for (l of sale.lines; track l.itemId + l.batchId) {
             <tr>
               <td>{{ l.name }}</td>
-              <td class="center">{{ l.qty }}</td>
+              <td class="center">{{ l.qty }}@if (l.unitLabel) { <span class="tiny"> {{ l.unitLabel }}</span> }</td>
               <td class="center">{{ money(l.price) }}</td>
               <td class="center">{{ money(l.netTotal ?? (l.qty * l.price)) }}</td>
             </tr>

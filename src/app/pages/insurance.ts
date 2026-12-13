@@ -18,25 +18,42 @@ import { money, round2 } from '../core/util';
         <form class="card card-pad stack" (ngSubmit)="savePlan()">
           <h3>جهة تعاقد جديدة</h3>
           <label class="field">اسم الجهة<input name="plan-name" [(ngModel)]="name" maxlength="100" required></label>
-          <label class="field">نسبة خصم التعاقد (%)<input name="percent" type="number" [(ngModel)]="percent" min="0" max="100" step="0.01" required></label>
+          <label class="field">نسبة تحمل الجهة (%)<input name="percent" type="number" [(ngModel)]="percent" min="0" max="100" step="0.01" required></label>
+          <label class="field">الحد الأقصى للمطالبة (ج.م)<input name="limit" type="number" [(ngModel)]="maxLimit" min="1" step="0.5" required></label>
+          <p class="small muted">تحمل العميل = {{ coPay() }}٪ من قيمة الفاتورة بعد المرتجعات، والمطالبة بتتقفل على الحد الأقصى.</p>
           <button class="btn" [disabled]="busy()">حفظ الجهة</button>
         </form>
       }
       <div class="card card-pad stack">
         <h3>جهات التعاقد</h3>
-        @for (p of plans(); track p.id) { <div class="row between"><span>{{ p.name }}</span><b>{{ p.discountPercent }}٪</b></div> }
+        @for (p of plans(); track p.id) {
+          <div class="row between wrap">
+            <span>{{ p.name }}</span>
+            <span class="small">تحمل الجهة <b>{{ p.discountPercent }}٪</b> · تحمل العميل <b>{{ 100 - p.discountPercent }}٪</b> · حد أقصى <b>{{ money(p.maxLimit) }}</b></span>
+          </div>
+        }
         @empty { <p class="muted">مفيش جهات مسجلة.</p> }
       </div>
       <form class="card card-pad stack" (ngSubmit)="saveClaim()">
         <h3>مسودة مطالبة</h3>
         <label class="field">الجهة<select name="plan" [(ngModel)]="planId" required><option value="">اختر الجهة</option>@for (p of plans(); track p.id) { <option [value]="p.id">{{ p.name }}</option> }</select></label>
         <label class="field">الفاتورة<select name="invoice" [(ngModel)]="invoiceId" required><option value="">اختر الفاتورة</option>@for (s of invoices(); track s.id) { <option [value]="s.id">{{ s.invoiceNo }} · {{ money(s.total) }}</option> }</select></label>
-        <label class="field">القيمة التقديرية للمطالبة بعد خصم التعاقد<input name="estimate" [value]="money(estimate())" readonly></label>
+        <div class="row between small"><span>أساس المطالبة (صافي الفاتورة)</span><b class="num">{{ money(basis()) }}</b></div>
+        <div class="row between small"><span>تحمل الجهة / تحمل العميل</span><b>{{ planPercent() }}٪ / {{ planCoPay() }}٪</b></div>
+        <div class="row between small"><span>قيمة الجهة قبل الحد الأقصى</span><b class="num">{{ money(insurerEstimate()) }}</b></div>
+        <div class="row between small"><span>الحد الأقصى للمطالبة</span><b class="num">{{ money(planLimit()) }}</b></div>
+        <label class="field">المبلغ النهائي على الجهة<input name="estimate" [value]="money(estimate())" readonly></label>
+        @if (capped()) { <p class="small" style="color:#b45309">المطالبة اتقفلت على الحد الأقصى — الباقي على العميل.</p> }
         <button class="btn" [disabled]="busy() || !planId || !invoiceId">حفظ المسودة</button>
       </form>
       <div class="card card-pad stack">
         <h3>سجل مسودات المطالبات</h3>
-        @for (c of claims(); track c.id) { <div class="row between wrap"><span>{{ c.invoiceNo }} · {{ c.planName }} · {{ c.discountPercent }}٪</span><b>{{ money(c.estimate) }}</b></div> }
+        @for (c of claims(); track c.id) {
+          <div class="row between wrap">
+            <span>{{ c.invoiceNo }} · {{ c.planName }} · تحمل العميل {{ c.coPayPercent }}٪@if (c.capped) { <span class="badge warn">مقفولة على الحد</span> }</span>
+            <b class="num">{{ money(c.estimate) }} <span class="tiny muted">من {{ money(c.insurerEstimate) }}</span></b>
+          </div>
+        }
         @empty { <p class="muted">مفيش مطالبات مسجلة.</p> }
       </div>
     </section>
@@ -54,8 +71,21 @@ export class InsurancePage {
   readonly money = money;
   name = '';
   percent: number | null = null;
+  maxLimit: number | null = null;
   planId = '';
   invoiceId = '';
+
+  coPay() { return this.percent === null ? 100 : round2(100 - this.percent); }
+  private plan() { return this.plans().find(p => p.id === this.planId); }
+  planPercent() { return this.plan()?.discountPercent ?? 0; }
+  planCoPay() { return this.plan() ? round2(100 - this.plan()!.discountPercent) : 100; }
+  planLimit() { return this.plan()?.maxLimit ?? 0; }
+  basis() {
+    const invoice = this.invoices().find(s => s.id === this.invoiceId);
+    return invoice ? round2(Math.max(0, invoice.total - invoice.returnedTotal)) : 0;
+  }
+  insurerEstimate() { return round2(this.basis() * this.planPercent() / 100); }
+  capped() { return this.plan() ? this.insurerEstimate() > this.planLimit() : false; }
 
   ngOnInit() { void this.load(); }
   async load() {
@@ -66,14 +96,13 @@ export class InsurancePage {
     finally { this.busy.set(false); }
   }
   estimate() {
-    const plan = this.plans().find(p => p.id === this.planId);
-    const invoice = this.invoices().find(s => s.id === this.invoiceId);
-    return plan && invoice ? round2(round2(Math.max(0, invoice.total - invoice.returnedTotal)) * (100 - plan.discountPercent) / 100) : 0;
+    if (!this.plan()) return 0;
+    return round2(Math.min(this.insurerEstimate(), this.planLimit()));
   }
   async savePlan() {
-    if (this.busy() || this.percent === null) return;
+    if (this.busy() || this.percent === null || this.maxLimit === null) return;
     this.busy.set(true);
-    try { await this.db.addInsurancePlan(this.name, this.percent); this.name = ''; this.percent = null; await this.load(); this.toast.show('اتحفظت جهة التعاقد', 'ok'); }
+    try { await this.db.addInsurancePlan(this.name, this.percent, this.maxLimit); this.name = ''; this.percent = null; this.maxLimit = null; await this.load(); this.toast.show('اتحفظت جهة التعاقد', 'ok'); }
     catch (e) { this.toast.show((e as Error).message, 'err'); }
     finally { this.busy.set(false); }
   }

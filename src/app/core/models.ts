@@ -316,8 +316,25 @@ export interface CartLine {
   unit?: 'pack' | 'unit';
 }
 
-export interface InsurancePlan { id: string; name: string; discountPercent: number; }
+export interface InsurancePlan {
+  id: string; name: string;
+  /** نسبة ما تتحمله جهة التعاقد من قيمة الفاتورة */
+  discountPercent: number;
+  /** الحد الأقصى اللي تدفعه الجهة في المطالبة الواحدة (ج.م) */
+  maxLimit: number;
+}
 export interface DraftClaim {
   id: string; planId: string; planName: string; discountPercent: number;
-  invoiceId: string; invoiceNo: string; basis: number; estimate: number; createdAt: string; userId: string;
+  /** نسبة تحمل العميل = 100 − نسبة الجهة */
+  coPayPercent: number;
+  maxLimit: number;
+  invoiceId: string; invoiceNo: string;
+  /** أساس المطالبة = صافي الفاتورة بعد المرتجعات */
+  basis: number;
+  /** قيمة الجهة قبل تطبيق الحد الأقصى */
+  insurerEstimate: number;
+  /** المبلغ النهائي على الجهة بعد الحد الأقصى */
+  estimate: number;
+  capped: boolean;
+  createdAt: string; userId: string;
 }

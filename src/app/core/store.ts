@@ -713,13 +713,16 @@ export class Db {
     return { plans: plans.docs.map(d => d.data() as InsurancePlan), claims: claims.docs.map(d => d.data() as DraftClaim) };
   }
 
-  async addInsurancePlan(name: string, discountPercent: number) {
+  async addInsurancePlan(name: string, discountPercent: number, maxLimit: number) {
     const clean = name.trim();
     if (!clean || clean.length > 100 || !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) {
       throw new Error('اكتب اسم الجهة ونسبة بين صفر و100.');
     }
+    if (!Number.isFinite(maxLimit) || maxLimit <= 0) throw new Error('اكتب حد أقصى أكبر من صفر للمطالبة.');
     const id = uid('plan-');
-    await setDoc(this.storeDoc('insurancePlans', id), { id, name: clean, discountPercent: round2(discountPercent) });
+    await setDoc(this.storeDoc('insurancePlans', id), {
+      id, name: clean, discountPercent: round2(discountPercent), maxLimit: round2(maxLimit),
+    });
   }
 
   async addInsuranceClaim(planId: string, invoiceId: string) {
@@ -736,9 +739,13 @@ export class Db {
       if (claim.exists()) throw new Error('الفاتورة دي لها مسودة مطالبة بالفعل.');
       const basis = round2(sale.total - sale.returnedTotal);
       if (basis <= 0) throw new Error('مفيش مبلغ متبقّي في الفاتورة.');
+      const insurerEstimate = round2(basis * plan.discountPercent / 100);
+      const maxLimit = round2(plan.maxLimit);
       const entry: DraftClaim = {
-        id: invoiceId, planId, planName: plan.name, discountPercent: plan.discountPercent, invoiceId,
-        invoiceNo: sale.invoiceNo, basis, estimate: round2(basis * (100 - plan.discountPercent) / 100),
+        id: invoiceId, planId, planName: plan.name, discountPercent: plan.discountPercent,
+        coPayPercent: round2(100 - plan.discountPercent), maxLimit,
+        invoiceId, invoiceNo: sale.invoiceNo, basis,
+        insurerEstimate, estimate: round2(Math.min(insurerEstimate, maxLimit)), capped: insurerEstimate > maxLimit,
         createdAt: new Date().toISOString(), userId,
       };
       tx.set(claimRef, entry);

@@ -2,7 +2,7 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
-import { Sale } from '../core/models';
+import { Sale , DraftClaim } from '../core/models';
 import { downloadCsv, fmtDate, fmtDateTime, money, moneyShort, paymentLabel } from '../core/util';
 import { Icon } from '../shared/icon';
 import { ReceiptView } from '../shared/receipt';
@@ -231,6 +231,11 @@ interface RetGroup {
                 <div class="row between small" style="color:#b91c1c"><span>المرتجع من الفاتورة</span><span class="num">{{ money(s.returnedTotal) }}</span></div>
               }
             </div>
+            @if (claimOf(s.id); as cl) {
+              <div class="notice small">
+                مطالبة تأمين (مسودة): <b>{{ cl.planName }}</b> — أساس {{ money(cl.basis) }} · تحمل العميل {{ cl.coPayPercent }}٪ · قيمة الجهة {{ money(cl.estimate) }}@if (cl.capped) { · مقفولة على الحد الأقصى {{ money(cl.maxLimit) }} }
+              </div>
+            }
             <div class="divider"></div>
             <app-receipt [sale]="s" [settings]="settings()" />
           </div>
@@ -361,6 +366,15 @@ export class InvoicesPage {
   rFrom = signal('');
   rTo = signal('');
   rPage = signal(0);
+
+  readonly claims = signal<DraftClaim[]>([]);
+  claimOf(invoiceId: string) { return this.claims().find(c => c.invoiceId === invoiceId); }
+
+  constructor() {
+    if (this.auth.can('purchases')) {
+      void this.db.insuranceRecords().then(r => this.claims.set(r.claims)).catch(() => undefined);
+    }
+  }
 
   detail = signal<Sale | null>(null);
   voidTarget = signal<Sale | null>(null);

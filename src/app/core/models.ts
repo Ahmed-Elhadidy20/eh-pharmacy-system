@@ -22,6 +22,7 @@ export interface Item {
   unitsPerBox?: number;
   /** اسم الوحدة الصغرى: شريط / قرص / أمبول */
   smallUnit?: string;
+  favorite?: boolean;
   sellPrice: number;      // سعر العلبة
   buyPrice: number;       // سعر شراء العلبة
   minStock: number;       // بالوحدات الصغرى

@@ -36,9 +36,10 @@ import { Toast } from '../core/toast';
             }
           </div>
           <div class="cats">
-            <button class="chip" [class.active]="cat() === ''" (click)="cat.set('')">الكل</button>
+            <button class="chip" [class.active]="!favoritesOnly() && cat() === ''" (click)="cat.set(''); favoritesOnly.set(false)">الكل</button>
+            <button class="chip" [class.active]="favoritesOnly()" (click)="cat.set(''); favoritesOnly.set(true)">المفضلة</button>
             @for (c of categories(); track c) {
-              <button class="chip" [class.active]="cat() === c" (click)="cat.set(c)">{{ c }}</button>
+              <button class="chip" [class.active]="cat() === c" (click)="cat.set(c); favoritesOnly.set(false)">{{ c }}</button>
             }
           </div>
         </div>
@@ -47,7 +48,7 @@ import { Toast } from '../core/toast';
           @for (i of results(); track i.id) {
             <button class="prod" [disabled]="sellable(i.id) <= 0 || !auth.can('sell')" (click)="add(i)">
               <div class="prod-top">
-                <span class="prod-name">{{ i.tradeName }}</span>
+                <span class="prod-name">{{ i.tradeName }} @if (i.favorite) { <span aria-label="مفضلة">★</span> }</span>
                 @if (sellable(i.id) <= 0) {
                   <span class="badge danger">منتهي الصلاحية</span>
                 } @else {
@@ -63,7 +64,7 @@ import { Toast } from '../core/toast';
           } @empty {
             <div class="empty" style="grid-column:1/-1">
               <span class="big">🔍</span>
-              مفيش صنف بالاسم أو الباركود ده
+              {{ favoritesOnly() && !query() ? 'مفيش أصناف في المفضلة. تقدر تضيفها من شاشة الأصناف.' : 'مفيش صنف بالاسم أو الباركود ده' }}
             </div>
           }
         </div>
@@ -362,6 +363,7 @@ export class PosPage {
 
   query = signal('');
   cat = signal('');
+  favoritesOnly = signal(false);
   cart = signal<CartLine[]>([]);
   discount = signal(0);
   discountMode = signal<DiscountMode>('amount');
@@ -393,7 +395,9 @@ export class PosPage {
     return this.db.items()
       .filter(i => i.active)
       .filter(i => !this.cat() || i.category === this.cat())
+      .filter(i => !this.favoritesOnly() || i.favorite)
       .filter(i => !q || i.tradeName.toLowerCase().includes(q) || i.scientificName.toLowerCase().includes(q) || i.barcode.includes(q) || i.category.toLowerCase().includes(q))
+      .sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite))
       .slice(0, 60);
   });
 

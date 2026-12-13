@@ -2,7 +2,7 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
-import { Purchase, PurchaseLine } from '../core/models';
+import { Item, Purchase, PurchaseLine } from '../core/models';
 import { fmtDate, fmtDateTime, money, moneyShort, ymd, addDays } from '../core/util';
 import { Icon } from '../shared/icon';
 import { Toast } from '../core/toast';
@@ -113,11 +113,19 @@ import { Toast } from '../core/toast';
               @for (l of lines(); track $index) {
                 <div class="line-card">
                   <div class="field full">
-                    <label class="tiny">الصنف</label>
-                    <select [ngModel]="l.itemId" (ngModelChange)="setLine($index, 'itemId', $event)">
-                      <option value="">اختر الصنف</option>
-                      @for (i of items(); track i.id) { <option [value]="i.id">{{ i.tradeName }}</option> }
-                    </select>
+                    @if (l.itemId) {
+                      <div class="row between"><strong>{{ l.name }}</strong><button type="button" class="btn ghost xs" (click)="clearItem($index)">تغيير الصنف</button></div>
+                    } @else {
+                      <label class="tiny" [attr.for]="'purchase-search-' + $index">بحث عن صنف</label>
+                      <input [id]="'purchase-search-' + $index" [ngModel]="searches()[$index] || ''" (ngModelChange)="searchItem($index, $event)" placeholder="اسم الصنف أو الباركود" autocomplete="off">
+                      @if (searches()[$index]?.trim()) {
+                        <div class="purchase-results stack" aria-label="نتائج البحث">
+                          @for (i of findItems($index); track i.id) {
+                            <button type="button" class="btn ghost sm" (click)="setLine($index, 'itemId', i.id)">{{ i.tradeName }} <span class="tiny muted">{{ i.barcode }}</span></button>
+                          } @empty { <p class="tiny muted">مفيش صنف مطابق</p> }
+                        </div>
+                      }
+                    }
                   </div>
                   <div class="line-grid">
                     <div class="field">
@@ -158,6 +166,7 @@ import { Toast } from '../core/toast';
     }
   `,
   styles: [`
+    .purchase-results{max-height:160px;overflow:auto;align-items:stretch}
     .lines{display:flex;flex-direction:column;gap:10px;margin-top:10px}
     .line-card{display:flex;flex-direction:column;gap:8px;background:#f8fafa;border:1px solid #e2e8f0;border-radius:12px;padding:12px}
     .line-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
@@ -180,6 +189,7 @@ export class PurchasesPage {
   supplierId = '';
   supplierInvoice = '';
   lines = signal<PurchaseLine[]>([]);
+  searches = signal<string[]>([]);
 
   items = computed(() => this.db.items().filter(i => i.active));
   suppliers = this.db.suppliers;
@@ -190,22 +200,23 @@ export class PurchasesPage {
   linesTotal() { return this.lines().reduce((a, l) => a + (l.qty || 0) * (l.buyPrice || 0), 0); }
 
   openNew() {
-    this.supplierId = this.suppliers()[0]?.id ?? '';
+    this.supplierId = '';
     this.supplierInvoice = '';
     this.lines.set([]);
+    this.searches.set([]);
     this.addLine();
     this.creating.set(true);
   }
 
   addLine() {
-    const first = this.items()[0];
+    this.searches.update(q => [...q, '']);
     this.lines.set([...this.lines(), {
       itemId: '',
       name: '',
       batchNo: '',
       expiry: ymd(addDays(new Date(), 365)),
       qty: 1,
-      buyPrice: first ? first.buyPrice : 0,
+      buyPrice: 0,
     }]);
   }
 
@@ -224,7 +235,23 @@ export class PurchasesPage {
     }));
   }
 
+  searchItem(idx: number, value: string) {
+    this.searches.update(q => q.map((s, i) => i === idx ? value : s));
+  }
+
+  findItems(idx: number): Item[] {
+    const q = (this.searches()[idx] ?? '').trim().toLowerCase();
+    return this.items().filter(i => [i.tradeName, i.scientificName, i.barcode].some(v => v?.toLowerCase().includes(q)))
+      .sort((a, b) => Number(b.barcode === q) - Number(a.barcode === q)).slice(0, 20);
+  }
+
+  clearItem(idx: number) {
+    this.searchItem(idx, '');
+    this.lines.update(lines => lines.map((l, i) => i === idx ? { ...l, itemId: '', name: '', buyPrice: 0 } : l));
+  }
+
   removeLine(idx: number) {
+    this.searches.update(q => q.filter((_, i) => i !== idx));
     this.lines.set(this.lines().filter((_, i) => i !== idx));
   }
 

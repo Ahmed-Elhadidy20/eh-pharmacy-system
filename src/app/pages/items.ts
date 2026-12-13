@@ -187,6 +187,9 @@ const BLANK: Item = {
                 <label>سعر الشراء (ج.م)</label>
                 <input type="number" min="0" step="0.5" [(ngModel)]="form.buyPrice">
               </div>
+              <label class="row small" style="gap:8px;align-self:end">
+                <input type="checkbox" style="width:auto" [(ngModel)]="form.favorite"> إضافة للمفضلة في الكاشير
+              </label>
               <div class="field full">
                 <label>ملاحظات</label>
                 <input [(ngModel)]="form.notes" placeholder="اختياري">

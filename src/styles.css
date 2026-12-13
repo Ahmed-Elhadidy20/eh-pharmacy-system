@@ -164,3 +164,14 @@ tbody tr:last-child td{border-bottom:none}
   .items-table td{border-bottom:1px dashed var(--border)}
   .items-table tr:last-child td{border-bottom:none}
 }
+
+@media(max-width:640px){
+  /* الجرد على الموبايل: كل صنف كارت — الصنف فوق، والرصيد والمعدود والفرق تحته */
+  .count-table thead{display:none}
+  .count-table, .count-table tbody, .count-table tr, .count-table td{display:block;width:auto}
+  .count-table tr{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:12px;margin-bottom:8px;background:#fff}
+  .count-table td{border:none!important;padding:0}
+  .count-table td:first-child{grid-column:1/-1}
+  .count-table td[data-l]::before{content:attr(data-l);display:block;font-size:10.5px;color:#64748b;margin-bottom:2px}
+  .count-table td input{width:100%!important}
+}

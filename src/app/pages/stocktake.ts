@@ -43,7 +43,7 @@ import { Toast } from '../core/toast';
           </div>
 
           <div class="table-wrap" style="margin-top:10px">
-            <table>
+            <table class="count-table">
               <thead>
                 <tr><th>الصنف</th><th>رصيد النظام</th><th>المعدود فعليًا</th><th>الفرق</th></tr>
               </thead>
@@ -54,12 +54,12 @@ import { Toast } from '../core/toast';
                       <div class="small" style="font-weight:700">{{ i.tradeName }}</div>
                       <div class="tiny muted num">{{ i.barcode }}</div>
                     </td>
-                    <td class="num">{{ stock(i.id) }} <span class="tiny muted">{{ unitOf(i) }}</span></td>
-                    <td>
+                    <td class="num" data-l="رصيد النظام">{{ stock(i.id) }} <span class="tiny muted">{{ unitOf(i) }}</span></td>
+                    <td data-l="المعدود">
                       <input class="num" style="width:110px" type="number" min="0" step="1"
                         [ngModel]="counted()[i.id]" (ngModelChange)="setCounted(i.id, $event)" [placeholder]="stock(i.id).toString()">
                     </td>
-                    <td>
+                    <td data-l="الفرق">
                       @if (diffOf(i) !== null) {
                         <span class="badge" [class.ok]="diffOf(i) === 0" [class.warn]="diffOf(i)! > 0" [class.danger]="diffOf(i)! < 0">
                           {{ diffOf(i)! > 0 ? '+' : '' }}{{ diffOf(i) }}

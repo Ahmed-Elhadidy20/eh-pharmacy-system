@@ -54,8 +54,9 @@ service cloud.firestore {
       }
       function validApproval(id, sale) {
         let a = sale.discountApproval;
-        let log = getAfter(/databases/$(database)/documents/stores/$(storeId)/audit/$(id + '-approval')).data;
-        return a.userId == request.auth.uid && a.amount == sale.discount
+        let logPath = /databases/$(database)/documents/stores/$(storeId)/audit/$(id + '-approval');
+        let log = getAfter(logPath).data;
+        return !exists(logPath) && a.userId == request.auth.uid && a.amount == sale.discount
           && a.limitPercent == discountLimit() && a.at == log.at && a.userName == log.userName
           && log.userId == request.auth.uid && log.action == 'sale.discount.approve'
           && log.invoiceId == id && log.entityRef == sale.invoiceNo

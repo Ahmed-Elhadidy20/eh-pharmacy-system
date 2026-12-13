@@ -10,6 +10,7 @@ import { Toast } from '../core/toast';
 
 const BLANK: Item = {
   id: '', tradeName: '', scientificName: '', barcode: '', category: '', unit: 'علبة',
+  unitsPerBox: 1, smallUnit: '',
   sellPrice: 0, buyPrice: 0, minStock: 5, active: true, notes: '',
 };
 
@@ -58,7 +59,7 @@ const BLANK: Item = {
         </div>
 
         <div class="table-wrap">
-          <table>
+          <table class="items-table">
             <thead>
               <tr>
                 <th>الصنف</th>
@@ -84,8 +85,11 @@ const BLANK: Item = {
                   @if (auth.can('profit')) { <td class="num muted">{{ moneyShort(i.buyPrice) }}</td> }
                   <td>
                     <span class="badge" [class.danger]="stock(i.id) <= 0" [class.warn]="stock(i.id) > 0 && stock(i.id) <= i.minStock" [class.ok]="stock(i.id) > i.minStock">
-                      {{ stock(i.id) }} {{ i.unit }}
+                      {{ stock(i.id) }} {{ (i.unitsPerBox ?? 1) > 1 ? (i.smallUnit || 'وحدة') : i.unit }}
                     </span>
+                    @if ((i.unitsPerBox ?? 1) > 1) {
+                      <div class="tiny muted num">= {{ boxesOf(i) }} {{ i.unit }}</div>
+                    }
                   </td>
                   <td class="tiny">
                     @if (nearestExpiry(i.id)) {
@@ -153,6 +157,23 @@ const BLANK: Item = {
                 <select [(ngModel)]="form.unit">
                   @for (u of units; track u) { <option [value]="u">{{ u }}</option> }
                 </select>
+              </div>
+              <div class="field">
+                <label>الوحدة الصغرى للبيع</label>
+                <select [(ngModel)]="form.smallUnit">
+                  <option value="">— بيتباع بالوحدة الأساسية بس —</option>
+                  @for (u of smallUnits; track u) { <option [value]="u">{{ u }}</option> }
+                </select>
+              </div>
+              <div class="field">
+                <label>عدد الوحدات الصغرى في ال{{ form.unit }}</label>
+                <input type="number" min="1" step="1" [(ngModel)]="form.unitsPerBox">
+                @if ((form.unitsPerBox ?? 1) > 1 && form.sellPrice > 0) {
+                  <div class="tiny muted">
+                    سعر ال{{ form.smallUnit || 'وحدة' }} = {{ form.sellPrice }} ÷ {{ form.unitsPerBox }} =
+                    <b>{{ (form.sellPrice / (form.unitsPerBox || 1)).toFixed(2) }} ج.م</b>
+                  </div>
+                }
               </div>
               <div class="field">
                 <label>الحد الأدنى للمخزون</label>
@@ -261,6 +282,8 @@ export class ItemsPage {
   form: Item = { ...BLANK };
 
   units = ['علبة', 'شريط', 'زجاجة', 'أنبوب', 'باكو', 'كيس', 'قطعة', 'بخاخ', 'أمبول'];
+  smallUnits = ['قرص', 'كبسولة', 'شريط', 'أمبول', 'مل', 'قطعة'];
+  boxesOf(i: Item) { const per = Math.max(1, i.unitsPerBox ?? 1); return Math.round((this.stock(i.id) / per) * 100) / 100; }
 
   items = computed(() => this.db.items().filter(i => i.active));
   categories = computed(() => [...new Set(this.db.items().map(i => i.category).filter(Boolean))].sort());

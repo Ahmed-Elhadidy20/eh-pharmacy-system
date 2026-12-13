@@ -157,3 +157,10 @@ tbody tr:last-child td{border-bottom:none}
   .receipt-print{position:absolute!important;inset-inline-start:0;top:0;width:80mm}
   .no-print{display:none!important}
 }
+
+@media(max-width:980px){
+  /* جدول الأصناف على الموبايل بيتحول لكروت — عناوين الأعمدة مش ليها معنى هناك */
+  .items-table thead{display:none}
+  .items-table td{border-bottom:1px dashed var(--border)}
+  .items-table tr:last-child td{border-bottom:none}
+}

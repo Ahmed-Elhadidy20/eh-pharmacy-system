@@ -336,6 +336,7 @@ export function buildSeed(): DbState {
     customers: CUSTOMERS,
     customerPayments,
     shifts,
+    stocktakes: [],
     audit: [],
     users: USERS,
     settings: {

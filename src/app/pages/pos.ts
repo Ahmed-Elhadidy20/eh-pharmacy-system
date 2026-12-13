@@ -84,8 +84,15 @@ import { Toast } from '../core/toast';
             <div class="cart-line">
               <div class="grow">
                 <div class="small" style="font-weight:700">{{ nameOf(l.itemId) }}</div>
-                <div class="tiny muted num">{{ moneyShort(l.price) }} × {{ l.qty }} = {{ moneyShort(l.price * l.qty) }}</div>
+                <div class="tiny muted num">{{ priceFmt(l.price) }} × {{ l.qty }} {{ unitLabel(l) }} = {{ priceFmt(l.price * l.qty) }}</div>
+                @if (roundNote(l); as rn) { <div class="tiny muted">{{ rn }}</div> }
               </div>
+              @if (unitsOf(l.itemId) > 1) {
+                <button class="btn ghost xs unit-toggle" (click)="toggleUnit(l.itemId)"
+                  [title]="'تبديل البيع بين ' + unitOf(l.itemId) + ' و' + smallUnitOf(l.itemId)">
+                  {{ l.unit === 'unit' ? smallUnitOf(l.itemId) : unitOf(l.itemId) }}
+                </button>
+              }
               <div class="qty">
                 <button class="icon-btn" (click)="dec(l.itemId)" aria-label="تقليل"><app-icon name="minus" [size]="14" /></button>
                 <input class="qty-input num" type="number" min="1" [ngModel]="l.qty" (ngModelChange)="setQty(l.itemId, $event)">
@@ -470,10 +477,14 @@ export class PosPage {
     const cur = this.cart();
     const found = cur.find(l => l.itemId === i.id);
     if (found) {
-      if (found.qty + 1 > this.sellable(i.id)) { this.toast.show(`المتاح الصالح من «${i.tradeName}» ${this.sellable(i.id)} بس`, 'err'); return; }
+      if (found.qty + 1 > this.maxQty(i.id, found.unit)) { this.toast.show(`المتاح الصالح من «${i.tradeName}» ${this.maxQty(i.id, found.unit)} ${this.unitLabel(found)} بس`, 'err'); return; }
       this.cart.set(cur.map(l => l.itemId === i.id ? { ...l, qty: l.qty + 1 } : l));
     } else {
-      this.cart.set([...cur, { itemId: i.id, qty: 1, price: i.sellPrice, discount: 0 }]);
+      if (this.maxQty(i.id, 'pack') <= 0 && (i.unitsPerBox ?? 1) > 1) {
+        this.cart.set([...cur, { itemId: i.id, qty: 1, price: this.unitPriceOf(i.id), discount: 0, unit: 'unit' }]);
+      } else {
+        this.cart.set([...cur, { itemId: i.id, qty: 1, price: i.sellPrice, discount: 0, unit: 'pack' }]);
+      }
     }
   }
 
@@ -481,7 +492,7 @@ export class PosPage {
     const cur = this.cart();
     const l = cur.find(x => x.itemId === id);
     if (!l) return;
-    if (l.qty + 1 > this.sellable(id)) { this.toast.show('الكمية الصالحة المتاحة أقل من كده', 'err'); return; }
+    if (l.qty + 1 > this.maxQty(id, l.unit)) { this.toast.show('الكمية الصالحة المتاحة أقل من كده', 'err'); return; }
     this.cart.set(cur.map(x => x.itemId === id ? { ...x, qty: x.qty + 1 } : x));
   }
 
@@ -491,11 +502,65 @@ export class PosPage {
   }
 
   setQty(id: string, v: number) {
-    const q = Math.max(1, Math.min(Number(v) || 1, this.sellable(id)));
+    const l = this.cart().find(x => x.itemId === id);
+    const q = Math.max(1, Math.min(Number(v) || 1, this.maxQty(id, l?.unit)));
     this.cart.set(this.cart().map(x => x.itemId === id ? { ...x, qty: q } : x));
   }
 
   remove(id: string) { this.cart.set(this.cart().filter(x => x.itemId !== id)); }
+
+  /** سعر بالقرش لما يكون فيه كسور — عشان تقريب سعر الوحدة يبان */
+  priceFmt(v: number) {
+    const r = Math.round(v * 100) / 100;
+    return (Number.isInteger(r) ? r.toString() : r.toFixed(2)) + ' ج.م';
+  }
+
+  /** بيانات الصنف من الحالة */
+  itemOf(id: string) { return this.db.items().find(i => i.id === id); }
+  unitsOf(id: string) { return Math.max(1, this.itemOf(id)?.unitsPerBox ?? 1); }
+  unitOf(id: string) { return this.itemOf(id)?.unit || 'علبة'; }
+  smallUnitOf(id: string) { return this.itemOf(id)?.smallUnit || 'وحدة'; }
+  unitLabel(l: CartLine) { return l.unit === 'unit' ? this.smallUnitOf(l.itemId) : this.unitOf(l.itemId); }
+  /** سعر الوحدة الصغرى = سعر العلبة ÷ عدد الوحدات، مع توضيح التقريب */
+  unitPriceOf(id: string) {
+    const it = this.itemOf(id);
+    if (!it) return 0;
+    const per = Math.max(1, it.unitsPerBox ?? 1);
+    return Math.round((it.sellPrice / per) * 100) / 100;
+  }
+  roundNote(l: CartLine) {
+    const it = this.itemOf(l.itemId);
+    if (!it || l.unit !== 'unit') return '';
+    const per = Math.max(1, it.unitsPerBox ?? 1);
+    const exact = it.sellPrice / per;
+    const shown = this.unitPriceOf(l.itemId);
+    if (Math.abs(exact - shown) < 0.005) return `سعر ال${this.smallUnitOf(l.itemId)} = ${it.sellPrice} ÷ ${per}`;
+    return `سعر ال${this.smallUnitOf(l.itemId)} = ${it.sellPrice} ÷ ${per} = ${exact.toFixed(2)} → ${shown.toFixed(2)} (مقرّب)`;
+  }
+  /** أقصى كمية مسموحة للبيع بالوحدة المختارة */
+  maxQty(id: string, unit?: 'pack' | 'unit') {
+    const avail = this.sellable(id);
+    if (unit === 'unit') return Math.max(0, Math.floor(avail));
+    const per = this.unitsOf(id);
+    return Math.max(0, Math.floor(avail / per));
+  }
+  /** تبديل البيع بين العلبة والوحدة الصغرى */
+  toggleUnit(id: string) {
+    const cur = this.cart();
+    const l = cur.find(x => x.itemId === id);
+    if (!l) return;
+    const nextUnit: 'pack' | 'unit' = l.unit === 'unit' ? 'pack' : 'unit';
+    const it = this.itemOf(id);
+    if (!it) return;
+    const price = nextUnit === 'unit' ? this.unitPriceOf(id) : it.sellPrice;
+    const max = this.maxQty(id, nextUnit);
+    if (max <= 0) {
+      this.toast.show(`المتاح ميكفيش ${nextUnit === 'unit' ? this.smallUnitOf(id) : this.unitOf(id)} كامل`, 'err');
+      return;
+    }
+    const qty = Math.min(l.qty, max);
+    this.cart.set(cur.map(x => x.itemId === id ? { ...x, unit: nextUnit, price, qty } : x));
+  }
 
   clear() {
     this.cart.set([]);

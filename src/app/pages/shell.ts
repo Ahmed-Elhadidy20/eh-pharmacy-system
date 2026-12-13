@@ -96,6 +96,7 @@ export class Shell {
     { path: '/invoices', label: 'الفواتير والمرتجعات', icon: 'receipt', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
     { path: '/customers', label: 'العملاء والآجل', icon: 'users', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
     { path: '/shifts', label: 'الورديات والدرج', icon: 'clock', roles: ['admin', 'pharmacist', 'cashier'] },
+    { path: '/stocktake', label: 'الجرد والتسويات', icon: 'box', roles: ['admin', 'pharmacist', 'viewer'] },
     { path: '/purchases', label: 'المشتريات والتوريد', icon: 'truck', roles: ['admin', 'pharmacist', 'viewer'] },
     { path: '/suppliers', label: 'الموردين', icon: 'store', roles: ['admin', 'pharmacist', 'viewer'] },
     { path: '/alerts', label: 'التنبيهات', icon: 'bell', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },

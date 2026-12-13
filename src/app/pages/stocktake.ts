@@ -1,0 +1,246 @@
+import { Component, computed, inject, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { Auth } from '../core/auth';
+import { Db } from '../core/store';
+import { Item, Stocktake } from '../core/models';
+import { fmtDate, money } from '../core/util';
+import { Icon } from '../shared/icon';
+import { Toast } from '../core/toast';
+
+@Component({
+  selector: 'app-stocktake',
+  imports: [FormsModule, Icon],
+  template: `
+    <div class="stack">
+      <div class="row between wrap">
+        <div>
+          <h1>الجرد والتسويات</h1>
+          <p class="muted small">
+            {{ items().length }} صنف — اعتمد الجرد الفعلي مرة واحدة، أو سجّل تالف/منتهي بسببه.
+          </p>
+        </div>
+        <div class="pill-tabs">
+          <button [class.active]="tab() === 'count'" (click)="tab.set('count')">جرد فعلي</button>
+          <button [class.active]="tab() === 'writeoff'" (click)="tab.set('writeoff')">تسويات</button>
+          <button [class.active]="tab() === 'log'" (click)="tab.set('log')">السجل ({{ history().length }})</button>
+        </div>
+      </div>
+
+      @if (tab() === 'count') {
+        <div class="card">
+          <div class="row wrap" style="gap:8px">
+            <div class="field grow" style="min-width:220px">
+              <label class="tiny">بحث</label>
+              <input [(ngModel)]="query" placeholder="اسم الصنف أو الباركود">
+            </div>
+            <div class="field" style="width:170px">
+              <label class="tiny">التصنيف</label>
+              <select [(ngModel)]="category">
+                <option value="">كل التصنيفات</option>
+                @for (c of categories(); track c) { <option [value]="c">{{ c }}</option> }
+              </select>
+            </div>
+          </div>
+
+          <div class="table-wrap" style="margin-top:10px">
+            <table>
+              <thead>
+                <tr><th>الصنف</th><th>رصيد النظام</th><th>المعدود فعليًا</th><th>الفرق</th></tr>
+              </thead>
+              <tbody>
+                @for (i of filtered(); track i.id) {
+                  <tr>
+                    <td>
+                      <div class="small" style="font-weight:700">{{ i.tradeName }}</div>
+                      <div class="tiny muted num">{{ i.barcode }}</div>
+                    </td>
+                    <td class="num">{{ stock(i.id) }} <span class="tiny muted">{{ unitOf(i) }}</span></td>
+                    <td>
+                      <input class="num" style="width:110px" type="number" min="0" step="1"
+                        [ngModel]="counted()[i.id]" (ngModelChange)="setCounted(i.id, $event)" [placeholder]="stock(i.id).toString()">
+                    </td>
+                    <td>
+                      @if (diffOf(i) !== null) {
+                        <span class="badge" [class.ok]="diffOf(i) === 0" [class.warn]="diffOf(i)! > 0" [class.danger]="diffOf(i)! < 0">
+                          {{ diffOf(i)! > 0 ? '+' : '' }}{{ diffOf(i) }}
+                        </span>
+                      } @else { <span class="muted tiny">—</span> }
+                    </td>
+                  </tr>
+                } @empty {
+                  <tr><td colspan="4" class="muted">مفيش أصناف مطابقة</td></tr>
+                }
+              </tbody>
+            </table>
+          </div>
+
+          <div class="row between wrap" style="margin-top:12px;gap:10px">
+            <div class="field grow" style="min-width:240px">
+              <label class="tiny">ملاحظة على الجرد (اختياري)</label>
+              <input [(ngModel)]="note" placeholder="مثال: جرد نهاية الشهر">
+            </div>
+            <div class="row" style="gap:8px">
+              <span class="small muted">أصناف بفرق: <b>{{ changedCount() }}</b></span>
+              <button class="btn ghost" (click)="clearCounted()" [disabled]="!changedCount()">مسح</button>
+              <button class="btn" (click)="submitCount()" [disabled]="!changedCount() || saving() || !auth.can('items.edit')">
+                <app-icon name="check" [size]="16" /> اعتماد الجرد
+              </button>
+            </div>
+          </div>
+          @if (!auth.can('items.edit')) {
+            <div class="notice" style="margin-top:10px">حسابك مش مسموح له يعتمد جرد.</div>
+          }
+        </div>
+      }
+
+      @if (tab() === 'writeoff') {
+        <div class="card">
+          <h3 style="margin-bottom:10px">تسوية تالف أو منتهي</h3>
+          <div class="row wrap" style="gap:10px">
+            <div class="field grow" style="min-width:240px">
+              <label class="tiny">الصنف</label>
+              <select [(ngModel)]="woItem">
+                <option value="">اختر صنف</option>
+                @for (i of items(); track i.id) {
+                  <option [value]="i.id">{{ i.tradeName }} — متاح {{ stock(i.id) }} {{ unitOf(i) }}</option>
+                }
+              </select>
+            </div>
+            <div class="field" style="width:130px">
+              <label class="tiny">الكمية</label>
+              <input class="num" type="number" min="1" step="1" [(ngModel)]="woQty">
+            </div>
+            <div class="field" style="width:170px">
+              <label class="tiny">السبب</label>
+              <select [(ngModel)]="woReason">
+                <option value="تالف">تالف</option>
+                <option value="منتهي الصلاحية">منتهي الصلاحية</option>
+                <option value="مرتجع للمورد">مرتجع للمورد</option>
+                <option value="فرق جرد">فرق جرد</option>
+              </select>
+            </div>
+            <div class="field grow" style="min-width:200px">
+              <label class="tiny">تفاصيل (اختياري)</label>
+              <input [(ngModel)]="woNote" placeholder="مثال: علبة مفتوحة">
+            </div>
+            <button class="btn" (click)="submitWriteOff()" [disabled]="!woItem || !(woQty > 0) || saving() || !auth.can('items.edit')">
+              <app-icon name="trash" [size]="15" /> تسجيل التسوية
+            </button>
+          </div>
+        </div>
+      }
+
+      @if (tab() === 'log') {
+        <div class="card">
+          @for (d of history(); track d.id) {
+            <div style="padding:10px 0;border-bottom:1px solid var(--border)">
+              <div class="row between wrap">
+                <div>
+                  <b class="small">{{ d.type === 'writeoff' ? 'تسوية' : 'جرد' }} — {{ d.lines.length }} صنف</b>
+                  <span class="tiny muted"> · {{ date(d.createdAt) }} · {{ d.userName }}</span>
+                  @if (d.note) { <div class="tiny muted">{{ d.note }}</div> }
+                </div>
+                <div class="tiny muted num">
+                  بفرق {{ changedLines(d) }} صنف · قيمة {{ money(valueOf(d)) }}
+                </div>
+              </div>
+            </div>
+          } @empty {
+            <div class="empty"><span class="big">📋</span> مفيش جرد أو تسويات مسجلة</div>
+          }
+        </div>
+      }
+    </div>
+  `,
+})
+export class StocktakePage {
+  private db = inject(Db);
+  auth = inject(Auth);
+  private toast = inject(Toast);
+
+  tab = signal<'count' | 'writeoff' | 'log'>('count');
+  query = '';
+  category = '';
+  note = '';
+  counted = signal<Record<string, number>>({});
+  saving = signal(false);
+
+  woItem = '';
+  woQty = 1;
+  woReason = 'تالف';
+  woNote = '';
+
+  items = computed(() => this.db.items().filter(i => i.active).slice().sort((a, b) => a.tradeName.localeCompare(b.tradeName)));
+  categories = computed(() => [...new Set(this.items().map(i => i.category))].sort());
+  history = computed(() => this.db.stocktakes());
+
+  filtered = computed(() => {
+    const q = this.query.trim();
+    return this.items().filter(i =>
+      (!this.category || i.category === this.category) &&
+      (!q || i.tradeName.includes(q) || i.scientificName.includes(q) || i.barcode.includes(q)));
+  });
+
+  stock(id: string) { return this.db.stockOf(id); }
+  unitOf(i: Item) { return (i.unitsPerBox ?? 1) > 1 ? (i.smallUnit || 'وحدة') : i.unit; }
+  date(d: string) { return fmtDate(d); }
+  money(v: number) { return money(v); }
+
+  setCounted(id: string, v: number) {
+    const n = Number(v);
+    const next = { ...this.counted() };
+    if (v === null || v === undefined || (v as unknown as string) === '' || Number.isNaN(n)) delete next[id];
+    else next[id] = Math.max(0, n);
+    this.counted.set(next);
+  }
+
+  diffOf(i: Item): number | null {
+    const c = this.counted()[i.id];
+    if (c === undefined) return null;
+    return Math.round((c - this.stock(i.id)) * 100) / 100;
+  }
+
+  changedCount() {
+    return this.items().filter(i => { const d = this.diffOf(i); return d !== null && d !== 0; }).length;
+  }
+
+  clearCounted() { this.counted.set({}); }
+
+  async submitCount() {
+    const lines = Object.entries(this.counted())
+      .map(([itemId, countedQty]) => ({ itemId, countedQty }))
+      .filter(l => { const s = this.stock(l.itemId); return Math.round((l.countedQty - s) * 100) / 100 !== 0; });
+    if (!lines.length) return;
+    this.saving.set(true);
+    try {
+      const doc = this.db.applyStocktake(lines, {
+        note: this.note, userName: this.auth.user()?.name ?? '—', userId: this.auth.user()?.id,
+      });
+      this.toast.show(`اتعتمد الجرد — ${doc.lines.filter(l => l.diff !== 0).length} صنف اتظبط`, 'ok');
+      this.counted.set({});
+      this.note = '';
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  async submitWriteOff() {
+    if (!this.woItem || !(this.woQty > 0)) return;
+    this.saving.set(true);
+    try {
+      const reason = this.woReason + (this.woNote.trim() ? ' — ' + this.woNote.trim() : '');
+      this.db.writeOff(this.woItem, this.woQty, reason, this.auth.user()?.name ?? '—', this.auth.user()?.id);
+      this.toast.show('اتسجلت التسوية واتخصمت من المخزون', 'ok');
+      this.woItem = ''; this.woQty = 1; this.woNote = '';
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  changedLines(d: Stocktake) { return d.lines.filter(l => l.diff !== 0).length; }
+  valueOf(d: Stocktake) { return d.lines.reduce((a, l) => a + Math.abs(l.cost), 0); }
+}

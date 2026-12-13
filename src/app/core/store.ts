@@ -4,8 +4,7 @@ import { fbDb } from './firebase';
 import { buildSeed, SEED_VERSION } from './seed';
 import {
   AuditEntry, BackupMeta, Batch, CartLine, Customer, CustomerPayment, DbState, Item, PaymentMethod, PayLine, Purchase, PurchaseLine,
-  ReturnDoc, Role, Sale, SaleLine, Settings, Shift, Supplier, User,
-} from './models';
+  ReturnDoc, Role, Sale, SaleLine, Settings, Shift, Supplier, User, Stocktake, StocktakeLine } from './models';
 import { daysUntil, paymentLabel, round2, todayISO, uid, ymd, addDays } from './util';
 
 /** اسم كل مجموعة في Firestore مقابل الحقل اللي في الحالة */
@@ -19,6 +18,7 @@ const COLLECTIONS = {
   customers: 'customers',
   customerPayments: 'customerPayments',
   shifts: 'shifts',
+  stocktakes: 'stocktakes',
   audit: 'audit',
   users: 'users',
 } as const;
@@ -64,6 +64,7 @@ export class Db {
 
   readonly data = this.state.asReadonly();
   readonly items = computed(() => this.state().items);
+  readonly stocktakes = computed(() => this.state().stocktakes ?? []);
   readonly batches = computed(() => this.state().batches);
   readonly sales = computed(() => this.state().sales);
   readonly returns = computed(() => this.state().returns);
@@ -122,6 +123,7 @@ export class Db {
       customers: (next.customers ?? []) as Customer[],
       customerPayments: (next.customerPayments ?? []) as CustomerPayment[],
       shifts: (next.shifts ?? []) as Shift[],
+      stocktakes: (next.stocktakes ?? []) as Stocktake[],
       audit: (next.audit ?? []) as AuditEntry[],
       users: ((next.users ?? []) as User[]).length ? ((next.users ?? []) as User[]) : fallback.users,
       settings: sData?.settings ?? fallback.settings,
@@ -549,16 +551,19 @@ export class Db {
     for (const cl of input.lines) {
       const item = st.items.find(i => i.id === cl.itemId);
       if (!item) throw new Error('صنف غير موجود');
+      const perBox = Math.max(1, item.unitsPerBox ?? 1);
+      const needUnits = round2(cl.unit === 'unit' ? cl.qty : cl.qty * perBox);
       const available = batches
         .filter(b => b.itemId === cl.itemId && daysUntil(b.expiry) >= 0)
         .reduce((s2, b) => s2 + Math.max(0, b.qty), 0);
       if (available <= 0) {
         throw new Error(`«${item.tradeName}» منتهي الصلاحية أو غير متوفر — ممنوع البيع`);
       }
-      if (cl.qty > available) {
-        throw new Error(`الكمية الصالحة المتاحة من «${item.tradeName}» هي ${round2(available)} فقط`);
+      if (needUnits > available) {
+        const availBoxes = perBox > 1 ? ` (${round2(available / perBox)} ${item.unit})` : '';
+        throw new Error(`الكمية الصالحة المتاحة من «${item.tradeName}» هي ${round2(available)} ${item.smallUnit ?? 'وحدة'}${availBoxes} فقط`);
       }
-      let left = cl.qty;
+      let left = needUnits;
       let cost = 0;
       const allocs: Array<{ batchId: string; qty: number }> = [];
       const pool = batches
@@ -580,6 +585,9 @@ export class Db {
         price: cl.price,
         cost: cost / cl.qty,
         discount: 0,
+        unit: cl.unit ?? 'pack',
+        stockUnits: needUnits,
+        unitLabel: cl.unit === 'unit' ? (item.smallUnit || 'وحدة') : item.unit,
         allocs,
       });
     }
@@ -665,7 +673,10 @@ export class Db {
     if (!reason.trim()) throw new Error('اكتب سبب الإلغاء');
     const batches = st.batches.map(b => ({ ...b }));
     for (const l of sale.lines) {
-      const allocs = l.allocs?.length ? l.allocs : (l.batchId ? [{ batchId: l.batchId, qty: l.qty }] : []);
+      // الفواتير القديمة (قبل بيع الوحدة الصغرى) مفيهاش stockUnits — كمية البيع فيها بالعلبة
+      const perBox = Math.max(1, this.item(l.itemId)?.unitsPerBox ?? 1);
+      const stockQty = l.stockUnits ?? (l.qty * perBox);
+      const allocs = l.allocs?.length ? l.allocs : (l.batchId ? [{ batchId: l.batchId, qty: stockQty }] : []);
       for (const a of allocs) {
         const b = batches.find(x => x.id === a.batchId);
         if (b) b.qty = round2(b.qty + a.qty);
@@ -681,6 +692,71 @@ export class Db {
     return voided;
   }
 
+  /** جرد فعلي أو تسوية: يضبط رصيد المخزون على المعدود ويسجّل الفرق بالتفصيل */
+  applyStocktake(
+    lines: Array<{ itemId: string; countedQty: number }>,
+    opts: { note?: string; userName: string; userId?: string; type?: 'count' | 'writeoff'; shiftId?: string },
+  ): Stocktake {
+    const st = this.state();
+    const batches = st.batches.map(b => ({ ...b }));
+    const out: StocktakeLine[] = [];
+    for (const l of lines) {
+      const item = st.items.find(i => i.id === l.itemId);
+      if (!item) continue;
+      const mine = batches.filter(b => b.itemId === l.itemId);
+      const systemQty = round2(mine.reduce((a, b) => a + Math.max(0, b.qty), 0));
+      const counted = round2(Math.max(0, Number(l.countedQty) || 0));
+      const diff = round2(counted - systemQty);
+      if (diff < 0) {
+        let left = -diff;
+        const pool = mine.filter(b => b.qty > 0).sort((a, b) => a.expiry.localeCompare(b.expiry)); // FEFO
+        for (const b of pool) {
+          if (left <= 0) break;
+          const take = Math.min(left, b.qty);
+          b.qty = round2(b.qty - take);
+          left = round2(left - take);
+        }
+      } else if (diff > 0) {
+        const target = mine.filter(b => daysUntil(b.expiry) >= 0).sort((a, b) => a.expiry.localeCompare(b.expiry))[0];
+        if (target) target.qty = round2(target.qty + diff);
+        else batches.push({
+          id: uid('b-'), itemId: item.id, batchNo: 'ADJ-' + ymd(new Date()),
+          expiry: ymd(addDays(new Date(), 365)), qty: diff, buyPrice: item.buyPrice,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      out.push({
+        itemId: item.id, name: item.tradeName,
+        unit: (item.unitsPerBox ?? 1) > 1 ? (item.smallUnit || 'وحدة') : item.unit,
+        systemQty, countedQty: counted, diff, cost: round2(diff * item.buyPrice),
+      });
+    }
+    const changed = out.filter(l => l.diff !== 0);
+    if (!changed.length) throw new Error('مفيش أي فرق — كل الكميات مطابقة للنظام');
+    const doc: Stocktake = {
+      id: uid('stk-'), createdAt: new Date().toISOString(), type: opts.type ?? 'count',
+      note: (opts.note ?? '').trim(), lines: out, userName: opts.userName,
+      userId: opts.userId ?? '', shiftId: opts.shiftId,
+    };
+    const value = round2(changed.reduce((a, l) => a + Math.abs(l.cost), 0));
+    const label = doc.type === 'writeoff' ? 'تسوية مخزون' : 'جرد';
+    const aud = this.makeAudit(
+      doc.type === 'writeoff' ? 'stock.writeoff' : 'stock.count', 'stock', 'جرد المخزون',
+      `${label}: ${changed.length} صنف بفرق${doc.note ? ' — ' + doc.note : ''}`, opts.userName, opts.userId ?? '', value,
+    );
+    this.commit({ ...st, batches, stocktakes: [doc, ...st.stocktakes], audit: [aud, ...st.audit] });
+    return doc;
+  }
+
+  /** تسوية تالف/منتهي: تخصم كمية بسبب واضح */
+  writeOff(itemId: string, qty: number, reason: string, userName: string, userId?: string): Stocktake {
+    if (!(qty > 0)) throw new Error('الكمية لازم تكون أكبر من صفر');
+    if (!reason.trim()) throw new Error('اكتب سبب التسوية');
+    const current = this.stockOf(itemId);
+    return this.applyStocktake([{ itemId, countedQty: round2(Math.max(0, current - qty)) }],
+      { note: reason, userName, userId, type: 'writeoff' });
+  }
+
   /** تراجع عن الإلغاء (يرجّع الفاتورة ويخصم الكميات تاني) */
   unvoidSale(saleId: string, userName: string, userId: string): Sale {
     const st = this.state();
@@ -689,7 +765,8 @@ export class Db {
     if (!sale.voided) throw new Error('الفاتورة مش ملغاة');
     const batches = st.batches.map(b => ({ ...b }));
     const lines = sale.lines.map(l => {
-      let left = l.qty;
+      const perBox2 = Math.max(1, this.item(l.itemId)?.unitsPerBox ?? 1);
+      let left = l.stockUnits ?? (l.qty * perBox2);
       const allocs: Array<{ batchId: string; qty: number }> = [];
       const pool = batches
         .filter(b => b.itemId === l.itemId && b.qty > 0 && daysUntil(b.expiry) >= 0)
@@ -757,7 +834,9 @@ export class Db {
         };
         batches.push(batch);
       }
-      batch.qty += rl.qty;
+      const perBoxR = Math.max(1, this.item(rl.itemId)?.unitsPerBox ?? 1);
+      const stockQty = round2(rl.qty * (line.unit === 'unit' ? 1 : perBoxR));
+      batch.qty = round2(batch.qty + stockQty);
       const nowItem = this.item(rl.itemId);
       return {
         itemId: rl.itemId,

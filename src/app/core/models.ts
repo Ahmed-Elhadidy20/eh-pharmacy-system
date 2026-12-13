@@ -17,10 +17,14 @@ export interface Item {
   scientificName: string; // المادة الفعالة
   barcode: string;
   category: string;
-  unit: string;           // علبة / شريط / زجاجة
-  sellPrice: number;
-  buyPrice: number;
-  minStock: number;
+  unit: string;           // علبة / زجاجة (وحدة الشراء والتخزين المعروضة)
+  /** عدد الوحدات الصغرى داخل العلبة (شرائط/أقراص). 1 = بيتباع بالعلبة بس */
+  unitsPerBox?: number;
+  /** اسم الوحدة الصغرى: شريط / قرص / أمبول */
+  smallUnit?: string;
+  sellPrice: number;      // سعر العلبة
+  buyPrice: number;       // سعر شراء العلبة
+  minStock: number;       // بالوحدات الصغرى
   active: boolean;
   notes?: string;
 }
@@ -41,10 +45,16 @@ export interface SaleLine {
   itemId: string;
   name: string;
   batchId: string | null;
-  qty: number;
-  price: number;
+  qty: number;            // الكمية المباعة بوحدة البيع (علبة أو وحدة صغرى)
+  price: number;          // سعر الوحدة المباعة
   cost: number;
   discount: number;
+  /** الوحدة المباعة: علبة كاملة أو وحدة صغرى (شريط/قرص) */
+  unit?: 'pack' | 'unit';
+  /** عدد الوحدات الصغرى اللي اتخصمت من المخزون (qty × unitsPerBox لو البيع بالعلبة) */
+  stockUnits?: number;
+  /** اسم الوحدة المباعة وقت البيع (علبة / شريط) */
+  unitLabel?: string;
   /** توزيع الكمية على التشغيلات (FEFO) — أساس إلغاء الفاتورة بدقة */
   allocs?: Array<{ batchId: string; qty: number }>;
 }
@@ -197,6 +207,27 @@ export interface Settings {
   taxNote?: string;
 }
 
+export interface StocktakeLine {
+  itemId: string;
+  name: string;
+  unit: string;         // وحدة العرض وقت الجرد
+  systemQty: number;    // رصيد النظام (بالوحدة الصغرى)
+  countedQty: number;   // المعدود فعليًا
+  diff: number;         // الفرق (المعدود − النظام)
+  cost: number;         // قيمة الفرق بسعر الشراء
+}
+
+export interface Stocktake {
+  id: string;
+  createdAt: string;
+  type: 'count' | 'writeoff';   // جرد فعلي / تسوية تالف أو منتهي
+  note: string;
+  lines: StocktakeLine[];
+  userName: string;
+  userId: string;
+  shiftId?: string;
+}
+
 export interface DbState {
   version: number;
   seededAt: string;
@@ -209,6 +240,7 @@ export interface DbState {
   customers: Customer[];
   customerPayments: CustomerPayment[];
   shifts: Shift[];
+  stocktakes: Stocktake[];
   audit: AuditEntry[];
   users: User[];
   settings: Settings;

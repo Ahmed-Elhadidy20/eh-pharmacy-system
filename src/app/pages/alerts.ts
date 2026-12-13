@@ -139,17 +139,28 @@ import { Toast } from '../core/toast';
           <div class="modal-body">
             <div class="field">
               <label>الكمية المطلوب إعدامها (المتاح {{ b.qty }})</label>
-              <input class="num" type="number" min="0" [max]="b.qty" [ngModel]="woQty()" (ngModelChange)="woQty.set(+$event || 0)">
+              <input class="num" type="number" min="0" [max]="b.qty" placeholder="اكتب الكمية بنفسك" [ngModel]="woQty()" (ngModelChange)="woQty.set($event === null || $event === '' ? null : +$event)">
             </div>
             <div class="field">
               <label>سبب الإعدام</label>
               <input [ngModel]="woReason()" (ngModelChange)="woReason.set($event)">
             </div>
+            @if (woAll()) {
+              <div class="warn-all">
+                <b>هتعدم التشغيلة كلها ({{ b.qty }} وحدة) — متأكد؟</b>
+                <div class="tiny">الخطوة دي بتشيل كل الكمية من المخزون. لو مش قاصد، رجّع واكتب كمية أقل.</div>
+              </div>
+            }
             <p class="tiny muted">الإعدام بيسجّل تسوية مخزون باسمك ووقتها في سجل الحركات، والكمية بتتشال من رصيد الصنف.</p>
           </div>
           <div class="modal-foot">
-            <button class="btn danger" (click)="confirmWriteOff()">تأكيد الإعدام</button>
-            <button class="btn ghost" (click)="writeOffBatch.set(null)">إلغاء</button>
+            @if (woAll()) {
+              <button class="btn danger" (click)="confirmWriteOff()">أيوه، اعدم التشغيلة كلها</button>
+              <button class="btn ghost" (click)="woAll.set(false)">رجوع</button>
+            } @else {
+              <button class="btn danger" [disabled]="!woValid()" (click)="confirmWriteOff()">تأكيد الإعدام</button>
+              <button class="btn ghost" (click)="writeOffBatch.set(null)">إلغاء</button>
+            }
           </div>
         </div>
       </div>
@@ -173,18 +184,29 @@ import { Toast } from '../core/toast';
               </select>
             </div>
             <div class="field">
-              <label>الكمية (المتاح {{ b.qty }})</label>
-              <input class="num" type="number" min="0" [max]="b.qty" [ngModel]="retQty()" (ngModelChange)="retQty.set(+$event || 0)">
+              <label>الكمية (المتاح {{ retAvail() }})</label>
+              <input class="num" type="number" min="0" [max]="retAvail()" placeholder="اكتب الكمية بنفسك" [ngModel]="retQty()" (ngModelChange)="retQty.set($event === null || $event === '' ? null : +$event)">
             </div>
             <div class="field">
               <label>سبب المرتجع</label>
               <input [ngModel]="retReason()" (ngModelChange)="retReason.set($event)">
             </div>
+            @if (retAll()) {
+              <div class="warn-all">
+                <b>هترجّع كل الكمية المتاحة ({{ retAvail() }} وحدة) للمورد — متأكد؟</b>
+                <div class="tiny">الخطوة دي بتشيل الكمية كلها من المخزون.</div>
+              </div>
+            }
             <p class="tiny muted">المرتجع بيخصم الكمية من المخزون ويقلّل رصيد المورد، ومتسجّل في سجل الحركات.</p>
           </div>
           <div class="modal-foot">
-            <button class="btn" (click)="confirmReturn()">تأكيد المرتجع</button>
-            <button class="btn ghost" (click)="returnBatch.set(null)">إلغاء</button>
+            @if (retAll()) {
+              <button class="btn" (click)="confirmReturn()">أيوه، رجّع الكمية كلها</button>
+              <button class="btn ghost" (click)="retAll.set(false)">رجوع</button>
+            } @else {
+              <button class="btn" [disabled]="!retValid()" (click)="confirmReturn()">تأكيد المرتجع</button>
+              <button class="btn ghost" (click)="returnBatch.set(null)">إلغاء</button>
+            }
           </div>
         </div>
       </div>
@@ -248,6 +270,7 @@ import { Toast } from '../core/toast';
     .filters input{flex:1;min-width:180px}
     .filters select{width:auto}
     .tiny-btn{padding:5px 10px;font-size:12px}
+    .warn-all{background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:12px;padding:10px 12px;margin:10px 0;display:grid;gap:4px}
     @media(max-width:640px){
       .filters{padding:0 12px 10px}
       .filters input{min-width:0;flex:1 1 100%}
@@ -305,22 +328,43 @@ export class AlertsPage {
 
   // ---------- إعدام منتهي ----------
   writeOffBatch = signal<Batch | null>(null);
-  woQty = signal(0);
+  woQty = signal<number | null>(null);
   woReason = signal('');
+  woAll = signal(false);
 
   openWriteOff(b: Batch) {
-    this.woQty.set(b.qty);
+    this.woQty.set(null);
+    this.woAll.set(false);
     this.woReason.set('إعدام دفعة منتهية — تشغيلة ' + b.batchNo);
     this.writeOffBatch.set(b);
+  }
+
+  woValid() {
+    const b = this.writeOffBatch();
+    const q = this.woQty();
+    return !!b && q !== null && q > 0 && q <= b.qty;
   }
 
   confirmWriteOff() {
     const b = this.writeOffBatch();
     const u = this.auth.user();
+    const qty = this.woQty();
     if (!b || !u) return;
+    if (qty === null || !(qty > 0)) {
+      this.toast.show('اكتب الكمية المطلوب إعدامها', 'err');
+      return;
+    }
+    if (qty > b.qty) {
+      this.toast.show(`المتاح من التشغيلة ${b.qty} بس`, 'err');
+      return;
+    }
+    if (qty === b.qty && !this.woAll()) {
+      this.woAll.set(true);
+      return;
+    }
     try {
-      this.db.writeOff(b.itemId, +this.woQty(), this.woReason(), u.name, u.id);
-      this.toast.show(`اتعدم ${this.woQty()} من «${this.name(b.itemId)}»`, 'ok');
+      this.db.writeOff(b.itemId, qty, this.woReason(), u.name, u.id);
+      this.toast.show(`اتعدم ${qty} من «${this.name(b.itemId)}»`, 'ok');
       this.writeOffBatch.set(null);
     } catch (e) {
       this.toast.show((e as Error).message, 'err');
@@ -329,31 +373,56 @@ export class AlertsPage {
 
   // ---------- مرتجع مورد ----------
   returnBatch = signal<Batch | null>(null);
-  retQty = signal(0);
+  retQty = signal<number | null>(null);
   retReason = signal('');
   retSupplier = signal('');
+  retAll = signal(false);
+
+  retAvail() {
+    const b = this.returnBatch();
+    return b ? this.db.stockOf(b.itemId) : 0;
+  }
 
   openReturn(b: Batch) {
-    this.retQty.set(b.qty);
+    this.retQty.set(null);
+    this.retAll.set(false);
     this.retReason.set('مرتجع دفعة — تشغيلة ' + b.batchNo);
     const sup = b.supplierId ?? this.db.suppliers()[0]?.id ?? '';
     this.retSupplier.set(sup);
     this.returnBatch.set(b);
   }
 
+  retValid() {
+    const q = this.retQty();
+    return q !== null && q > 0 && q <= this.retAvail();
+  }
+
   confirmReturn() {
     const b = this.returnBatch();
     const u = this.auth.user();
+    const qty = this.retQty();
     if (!b || !u) return;
+    if (qty === null || !(qty > 0)) {
+      this.toast.show('اكتب الكمية المطلوب إرجاعها', 'err');
+      return;
+    }
+    if (qty > this.retAvail()) {
+      this.toast.show(`المتاح من الصنف ${this.retAvail()} بس`, 'err');
+      return;
+    }
+    if (qty === this.retAvail() && !this.retAll()) {
+      this.retAll.set(true);
+      return;
+    }
     try {
       this.db.returnToSupplier({
         supplierId: this.retSupplier(),
-        lines: [{ itemId: b.itemId, qty: +this.retQty() }],
+        lines: [{ itemId: b.itemId, qty }],
         reason: this.retReason(),
         userName: u.name,
         userId: u.id,
       });
-      this.toast.show(`اتعمل مرتجع ${this.retQty()} من «${this.name(b.itemId)}» للمورد`, 'ok');
+      this.toast.show(`اتعمل مرتجع ${qty} من «${this.name(b.itemId)}» للمورد`, 'ok');
       this.returnBatch.set(null);
     } catch (e) {
       this.toast.show((e as Error).message, 'err');

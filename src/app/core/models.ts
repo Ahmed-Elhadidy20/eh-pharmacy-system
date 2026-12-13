@@ -137,6 +137,39 @@ export interface Supplier {
   phone: string;
   address?: string;
   notes?: string;
+  /** مدة الاستحقاق بالأيام (آجل المورد) */
+  terms?: number;
+}
+
+export interface SupplierReturnLine {
+  itemId: string;
+  name: string;
+  qty: number;      // بالوحدة الصغرى
+  cost: number;     // سعر شراء الوحدة
+}
+
+export interface SupplierReturn {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  lines: SupplierReturnLine[];
+  total: number;
+  reason: string;
+  createdAt: string;
+  userName: string;
+  userId?: string;
+}
+
+export interface SupplierPayment {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  amount: number;
+  method: PaymentMethod;
+  note?: string;
+  createdAt: string;
+  userName: string;
+  userId?: string;
 }
 
 export interface PurchaseLine {
@@ -156,6 +189,8 @@ export interface Purchase {
   lines: PurchaseLine[];
   total: number;
   createdAt: string;
+  /** تاريخ استحقاق قيمة الفاتورة (آجل المورد) */
+  dueDate?: string;
   userName: string;
 }
 
@@ -237,6 +272,8 @@ export interface DbState {
   returns: ReturnDoc[];
   purchases: Purchase[];
   suppliers: Supplier[];
+  supplierPayments: SupplierPayment[];
+  supplierReturns: SupplierReturn[];
   customers: Customer[];
   customerPayments: CustomerPayment[];
   shifts: Shift[];

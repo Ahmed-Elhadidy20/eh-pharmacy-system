@@ -333,6 +333,8 @@ export function buildSeed(): DbState {
     returns,
     purchases,
     suppliers: SUPPLIERS,
+    supplierPayments: [],
+    supplierReturns: [],
     customers: CUSTOMERS,
     customerPayments,
     shifts,

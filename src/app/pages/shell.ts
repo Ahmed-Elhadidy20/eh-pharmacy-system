@@ -61,6 +61,14 @@ interface NavItem { path: string; label: string; icon: string; roles: Role[]; ba
         </header>
 
         <main class="content">
+          @if (db.syncError()) {
+            <div class="alert-err" style="margin-bottom:12px">
+              <b>مشكلة في الحفظ على السيرفر:</b> {{ db.syncError() }}
+              <div class="tiny" style="margin-top:4px">
+                التغييرات اللي عملتها لسه في الشاشة بس ومش متسجلة. متقفلش الصفحة، ولو الخطأ فضل ظاهر جرّب تعمل تحديث.
+              </div>
+            </div>
+          }
           <router-outlet />
         </main>
       </div>

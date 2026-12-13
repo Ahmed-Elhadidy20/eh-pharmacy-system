@@ -4,7 +4,7 @@ import { fbDb } from './firebase';
 import { buildSeed, SEED_VERSION } from './seed';
 import {
   AuditEntry, BackupMeta, Batch, CartLine, Customer, CustomerPayment, DbState, Item, PaymentMethod, PayLine, Purchase, PurchaseLine,
-  ReturnDoc, Role, Sale, SaleLine, Settings, Shift, Supplier, User, Stocktake, StocktakeLine } from './models';
+  ReturnDoc, Role, Sale, SaleLine, Settings, Shift, Supplier, SupplierPayment, SupplierReturn, SupplierReturnLine, User, Stocktake, StocktakeLine } from './models';
 import { daysUntil, paymentLabel, round2, todayISO, uid, ymd, addDays } from './util';
 
 /** اسم كل مجموعة في Firestore مقابل الحقل اللي في الحالة */
@@ -15,6 +15,8 @@ const COLLECTIONS = {
   returns: 'returns',
   purchases: 'purchases',
   suppliers: 'suppliers',
+  supplierPayments: 'supplierPayments',
+  supplierReturns: 'supplierReturns',
   customers: 'customers',
   customerPayments: 'customerPayments',
   shifts: 'shifts',
@@ -120,6 +122,8 @@ export class Db {
       returns: (next.returns ?? []) as ReturnDoc[],
       purchases: (next.purchases ?? []) as Purchase[],
       suppliers: (next.suppliers ?? []) as Supplier[],
+      supplierPayments: (next.supplierPayments ?? []) as SupplierPayment[],
+      supplierReturns: (next.supplierReturns ?? []) as SupplierReturn[],
       customers: (next.customers ?? []) as Customer[],
       customerPayments: (next.customerPayments ?? []) as CustomerPayment[],
       shifts: (next.shifts ?? []) as Shift[],
@@ -692,6 +696,113 @@ export class Db {
     return voided;
   }
 
+  // ---------- الموردين: رصيد ومدفوعات وآجال ----------
+  /** رصيد المورد = مجموع المشتريات − مجموع المدفوعات */
+  supplierBalance(supplierId: string): number {
+    const st = this.state();
+    const bought = st.purchases.filter(p => p.supplierId === supplierId).reduce((a, p) => a + (p.total || 0), 0);
+    const paid = st.supplierPayments.filter(p => p.supplierId === supplierId).reduce((a, p) => a + (p.amount || 0), 0);
+    const returned = st.supplierReturns.filter(r => r.supplierId === supplierId).reduce((a, r) => a + (r.total || 0), 0);
+    return round2(bought - paid - returned);
+  }
+
+  /** أقرب تاريخ استحقاق لم يُسدَّد (تقديري: أقدم فاتورة أولًا) */
+  supplierDueDate(supplierId: string): string | null {
+    const st = this.state();
+    let outstanding = this.supplierBalance(supplierId);
+    if (outstanding <= 0) return null;
+    const list = st.purchases
+      .filter(p => p.supplierId === supplierId)
+      .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+    for (const p of list) {
+      const due = p.dueDate || ymd(addDays(new Date(p.createdAt || Date.now()), st.suppliers.find(s2 => s2.id === supplierId)?.terms ?? 30));
+      if (outstanding > 0) {
+        outstanding = round2(outstanding - (p.total || 0));
+        if (outstanding <= 0) return due;
+      }
+    }
+    return list.length ? (list[list.length - 1].dueDate ?? null) : null;
+  }
+
+  /** كشف حساب المورد: مشتريات ومدفوعات مرتبة بالتاريخ */
+  supplierStatement(supplierId: string): Array<{ at: string; kind: 'purchase' | 'payment' | 'return'; ref: string; amount: number; user: string }> {
+    const st = this.state();
+    const rows = [
+      ...st.purchases.filter(p => p.supplierId === supplierId).map(p => ({
+        at: p.createdAt, kind: 'purchase' as const, ref: p.invoiceNo || p.id, amount: p.total || 0, user: p.userName || '',
+      })),
+      ...st.supplierPayments.filter(p => p.supplierId === supplierId).map(p => ({
+        at: p.createdAt, kind: 'payment' as const, ref: p.method, amount: -(p.amount || 0), user: p.userName || '',
+      })),
+      ...st.supplierReturns.filter(r => r.supplierId === supplierId).map(r => ({
+        at: r.createdAt, kind: 'return' as const, ref: r.reason || 'مرتجع', amount: -(r.total || 0), user: r.userName || '',
+      })),
+    ];
+    return rows.sort((a, b) => (a.at || '').localeCompare(b.at || ''));
+  }
+
+  /** مرتجع للمورد: يخصم من المخزون (FEFO) ويقلل رصيد المورد */
+  returnToSupplier(input: { supplierId: string; lines: Array<{ itemId: string; qty: number }>; reason: string; userName: string; userId?: string }): SupplierReturn {
+    const st = this.state();
+    const sup = st.suppliers.find(s2 => s2.id === input.supplierId);
+    if (!sup) throw new Error('المورد غير موجود');
+    if (!input.lines.length) throw new Error('اختر صنف واحد على الأقل');
+    if (!input.reason.trim()) throw new Error('اكتب سبب المرتجع');
+    const batches = st.batches.map(b => ({ ...b }));
+    const lines: SupplierReturnLine[] = [];
+    for (const l of input.lines) {
+      const item = st.items.find(i => i.id === l.itemId);
+      if (!item) continue;
+      const mine = batches.filter(b => b.itemId === l.itemId);
+      const available = round2(mine.reduce((a, b) => a + Math.max(0, b.qty), 0));
+      const qty = round2(l.qty);
+      if (!(qty > 0)) continue;
+      if (qty > available) throw new Error(`المتاح من «${item.tradeName}» ${available} بس`);
+      let left = qty;
+      const pool = mine.filter(b => b.qty > 0).sort((a, b) => a.expiry.localeCompare(b.expiry));
+      let cost = 0;
+      for (const b of pool) {
+        if (left <= 0) break;
+        const take = Math.min(left, b.qty);
+        b.qty = round2(b.qty - take);
+        left = round2(left - take);
+        cost += take * b.buyPrice;
+      }
+      lines.push({ itemId: item.id, name: item.tradeName, qty, cost: round2(cost / qty) });
+    }
+    if (!lines.length) throw new Error('مفيش كميات صالحة');
+    const total = round2(lines.reduce((a, l) => a + l.qty * l.cost, 0));
+    const doc: SupplierReturn = {
+      id: uid('sret-'), supplierId: sup.id, supplierName: sup.name, lines, total,
+      reason: input.reason.trim(), createdAt: new Date().toISOString(),
+      userName: input.userName, userId: input.userId,
+    };
+    const aud = this.makeAudit('supplier.return', 'supplier', sup.name,
+      `مرتجع للمورد ${sup.name} — ${lines.length} صنف — ${input.reason.trim()}`, input.userName, input.userId ?? '', total);
+    this.commit({ ...st, batches, supplierReturns: [doc, ...st.supplierReturns], audit: [aud, ...st.audit] });
+    return doc;
+  }
+
+  /** تسجيل دفعة لمورد */
+  paySupplier(input: { supplierId: string; amount: number; method: PaymentMethod; note?: string; userName: string; userId?: string }): SupplierPayment {
+    const st = this.state();
+    const sup = st.suppliers.find(s2 => s2.id === input.supplierId);
+    if (!sup) throw new Error('المورد غير موجود');
+    const amount = round2(input.amount);
+    if (!(amount > 0)) throw new Error('المبلغ لازم يكون أكبر من صفر');
+    const balance = this.supplierBalance(input.supplierId);
+    if (amount > balance) throw new Error(`المبلغ أكبر من رصيد المورد (${round2(balance)} ج.م)`);
+    const doc: SupplierPayment = {
+      id: uid('spay-'), supplierId: sup.id, supplierName: sup.name, amount,
+      method: input.method, note: (input.note ?? '').trim(), createdAt: new Date().toISOString(),
+      userName: input.userName, userId: input.userId,
+    };
+    const aud = this.makeAudit('supplier.pay', 'supplier', sup.name,
+      `دفعة لمورد ${sup.name} بمبلغ ${amount} (${paymentLabel(input.method)})`, input.userName, input.userId ?? '', amount);
+    this.commit({ ...st, supplierPayments: [doc, ...st.supplierPayments], audit: [aud, ...st.audit] });
+    return doc;
+  }
+
   /** جرد فعلي أو تسوية: يضبط رصيد المخزون على المعدود ويسجّل الفرق بالتفصيل */
   applyStocktake(
     lines: Array<{ itemId: string; countedQty: number }>,
@@ -906,10 +1017,12 @@ export class Db {
       if (item) item.buyPrice = l.buyPrice;
     }
 
+    const dueDate = ymd(addDays(new Date(), supplier.terms ?? 30));
     const purchase: Purchase = {
       id: uid('pur-'),
       supplierId: supplier.id,
       supplierName: supplier.name,
+      dueDate,
       invoiceNo: input.invoiceNo?.trim() || 'PUR-' + uid(),
       lines: input.lines.map(l => ({ ...l })),
       total: input.lines.reduce((a, l) => a + l.qty * l.buyPrice, 0),

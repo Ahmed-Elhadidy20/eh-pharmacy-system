@@ -135,6 +135,8 @@ export class Auth {
         name: input.name.trim(),
         role: input.role,
         active: true,
+        // العزل: كل مستخدم لازم يكون مربوط بصيدلية، والقواعد بترفض أي مستخدم من غير storeId
+        storeId: this.db.storeId,
       });
       return null;
     } catch (e) {

@@ -1,10 +1,10 @@
 import { computed, Injectable, signal } from '@angular/core';
-import { collection, doc, Firestore, getDoc, getDocs, onSnapshot, orderBy, limit, query, runTransaction, Unsubscribe, where, writeBatch } from 'firebase/firestore';
-import { fbDb } from './firebase';
+import { collection, doc, Firestore, getDoc, getDocs, setDoc, onSnapshot, orderBy, limit, query, runTransaction, Unsubscribe, where, writeBatch } from 'firebase/firestore';
+import { fbAuth, fbDb } from './firebase';
 import { DiscountMode, discountLimit, quoteDiscounts, refundAmount } from './discounts';
 import { buildSeed, SEED_VERSION } from './seed';
 import {
-  AuditEntry, BackupMeta, Batch, CartLine, Customer, CustomerPayment, DbState, DispensingRecord, Item, PaymentMethod, PayLine, Purchase, PurchaseLine,
+  AuditEntry, BackupMeta, Batch, CartLine, Customer, CustomerPayment, DbState, DispensingRecord, DraftClaim, InsurancePlan, Item, PaymentMethod, PayLine, Purchase, PurchaseLine,
   ReturnDoc, Role, Sale, SaleLine, Settings, Shift, Supplier, SupplierPayment, SupplierReturn, SupplierReturnLine, User, Stocktake, StocktakeLine } from './models';
 import { daysUntil, paymentLabel, round2, todayISO, uid, ymd, addDays } from './util';
 
@@ -697,6 +697,46 @@ export class Db {
   async dispensingRecords(): Promise<DispensingRecord[]> {
     const records = await getDocs(query(this.storeCol('dispensing'), orderBy('at', 'desc'), limit(100)));
     return records.docs.map(d => d.data() as DispensingRecord);
+  }
+
+  async insuranceRecords(): Promise<{ plans: InsurancePlan[]; claims: DraftClaim[] }> {
+    const [plans, claims] = await Promise.all([
+      getDocs(query(this.storeCol('insurancePlans'), orderBy('name'), limit(100))),
+      getDocs(query(this.storeCol('insuranceClaims'), orderBy('createdAt', 'desc'), limit(100))),
+    ]);
+    return { plans: plans.docs.map(d => d.data() as InsurancePlan), claims: claims.docs.map(d => d.data() as DraftClaim) };
+  }
+
+  async addInsurancePlan(name: string, discountPercent: number) {
+    const clean = name.trim();
+    if (!clean || clean.length > 100 || !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) {
+      throw new Error('اكتب اسم الجهة ونسبة بين صفر و100.');
+    }
+    const id = uid('plan-');
+    await setDoc(this.storeDoc('insurancePlans', id), { id, name: clean, discountPercent: round2(discountPercent) });
+  }
+
+  async addInsuranceClaim(planId: string, invoiceId: string) {
+    const userId = fbAuth.currentUser?.uid;
+    if (!planId || !invoiceId || !userId) throw new Error('اختر جهة وفاتورة.');
+    const planRef = this.storeDoc('insurancePlans', planId);
+    const invoiceRef = this.storeDoc('invoices', invoiceId);
+    const claimRef = this.storeDoc('insuranceClaims', invoiceId);
+    await runTransaction(fbDb, async tx => {
+      const [planSnap, saleSnap, claim] = await Promise.all([tx.get(planRef), tx.get(invoiceRef), tx.get(claimRef)]);
+      const plan = planSnap.data() as InsurancePlan | undefined;
+      const sale = saleSnap.data() as Sale | undefined;
+      if (!plan || !sale || sale.voided) throw new Error('الجهة أو الفاتورة مش متاحة.');
+      if (claim.exists()) throw new Error('الفاتورة دي لها مسودة مطالبة بالفعل.');
+      const basis = round2(sale.total - sale.returnedTotal);
+      if (basis <= 0) throw new Error('مفيش مبلغ متبقّي في الفاتورة.');
+      const entry: DraftClaim = {
+        id: invoiceId, planId, planName: plan.name, discountPercent: plan.discountPercent, invoiceId,
+        invoiceNo: sale.invoiceNo, basis, estimate: round2(basis * (100 - plan.discountPercent) / 100),
+        createdAt: new Date().toISOString(), userId,
+      };
+      tx.set(claimRef, entry);
+    });
   }
 
   /** المبلغ النقدي الفعلي اللي دخل الدرج من فاتورة */

@@ -313,3 +313,9 @@ export interface CartLine {
   /** الوحدة المباعة: علبة كاملة أو شريط/وحدة (بيع بالشريط) */
   unit?: 'pack' | 'unit';
 }
+
+export interface InsurancePlan { id: string; name: string; discountPercent: number; }
+export interface DraftClaim {
+  id: string; planId: string; planName: string; discountPercent: number;
+  invoiceId: string; invoiceNo: string; basis: number; estimate: number; createdAt: string; userId: string;
+}

@@ -155,8 +155,34 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/stores/$(storeId)/invoices/$(id)).data.invoiceNo == request.resource.data.invoiceNo;
         allow update, delete: if false;
       }
+      match /insurancePlans/{id} {
+        allow read: if canOperateIn(storeId);
+        allow create: if isAdminIn(storeId) && request.resource.data.keys().hasOnly(['id', 'name', 'discountPercent'])
+          && request.resource.data.id == id && request.resource.data.name is string
+          && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
+          && request.resource.data.discountPercent is number && request.resource.data.discountPercent >= 0 && request.resource.data.discountPercent <= 100;
+        allow update, delete: if false;
+      }
+      match /insuranceClaims/{id} {
+        allow read: if canOperateIn(storeId);
+        allow create: if canOperateIn(storeId) && validClaim(id, request.resource.data);
+        allow update, delete: if false;
+      }
+      function validClaim(id, claim) {
+        let sale = get(/databases/$(database)/documents/stores/$(storeId)/invoices/$(id)).data;
+        let plan = get(/databases/$(database)/documents/stores/$(storeId)/insurancePlans/$(claim.planId)).data;
+        let diff = claim.estimate - claim.basis * (100 - plan.discountPercent) / 100.0;
+        let baseDiff = claim.basis - (sale.total - sale.returnedTotal);
+        return claim.keys().hasOnly(['id', 'planId', 'planName', 'discountPercent', 'invoiceId', 'invoiceNo', 'basis', 'estimate', 'createdAt', 'userId'])
+          && claim.id == id && claim.invoiceId == id && claim.userId == request.auth.uid
+          && sale.get('voided', false) == false && claim.invoiceNo == sale.invoiceNo
+          && claim.planName == plan.name && claim.discountPercent == plan.discountPercent
+          && claim.createdAt is string && claim.basis is number && claim.basis > 0
+          && baseDiff > -0.000001 && baseDiff < 0.000001
+          && claim.estimate is number && claim.estimate >= 0 && diff >= -0.005001 && diff <= 0.005001;
+      }
       match /{col}/{docId} {
-        allow read: if inStore(storeId) && col != 'dispensing';
+        allow read: if inStore(storeId) && !(col in ['dispensing', 'insurancePlans', 'insuranceClaims']);
         allow write: if false;
       }
     }

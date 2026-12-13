@@ -204,7 +204,12 @@ export class ReportsPage {
     const out: Array<{ day: string; label: string; total: number; pct: number }> = [];
     for (let d = new Date(start); d <= end; d = addDays(d, 1)) {
       const key = ymd(d);
-      const total = this.sales().filter(s => s.createdAt.startsWith(key)).reduce((a, s) => a + s.total, 0);
+      // مقارنة بالوقت الفعلي (epoch) على حدود اليوم المحلي — مش بمطابقة نص UTC
+      const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+      const dayEnd = dayStart + 86400000 - 1;
+      const total = this.sales()
+        .filter(s => { const t = Date.parse(s.createdAt); return t >= dayStart && t <= dayEnd; })
+        .reduce((a, s) => a + s.total, 0);
       out.push({ day: key, label: `${d.getDate()}/${d.getMonth() + 1}`, total, pct: 0 });
     }
     const max = Math.max(...out.map(o => o.total), 1);

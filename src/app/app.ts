@@ -15,3 +15,4 @@ import { Toast } from './core/toast';
 export class App {
   toast = inject(Toast);
 }
+

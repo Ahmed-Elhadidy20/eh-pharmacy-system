@@ -190,6 +190,9 @@ const BLANK: Item = {
               <label class="row small" style="gap:8px;align-self:end">
                 <input type="checkbox" style="width:auto" [(ngModel)]="form.favorite"> إضافة للمفضلة في الكاشير
               </label>
+              <label class="row small" style="gap:8px;align-self:end">
+                <input type="checkbox" style="width:auto" [(ngModel)]="form.prescriptionRequired"> يتطلب تسجيل روشتة قبل الصرف
+              </label>
               <div class="field full">
                 <label>ملاحظات</label>
                 <input [(ngModel)]="form.notes" placeholder="اختياري">

@@ -87,6 +87,7 @@ import { Toast } from '../core/toast';
               <div class="grow">
                 <div class="small" style="font-weight:700">{{ nameOf(l.itemId) }}</div>
                 <div class="tiny muted num">{{ priceFmt(l.price) }} × {{ l.qty }} {{ unitLabel(l) }} = {{ priceFmt(l.price * l.qty) }}</div>
+                @if (itemOf(l.itemId)?.prescriptionRequired) { <span class="badge warn">يتطلب روشتة</span> }
                 @if (roundNote(l); as rn) { <div class="tiny muted">{{ rn }}</div> }
               </div>
               @if (unitsOf(l.itemId) > 1) {
@@ -239,10 +240,21 @@ import { Toast } from '../core/toast';
             </div>
           }
 
+          @if (needsPrescription()) {
+            <div class="notice" role="status">السلة فيها صنف يتطلب تسجيل روشتة.
+              @if (!auth.can('purchases')) { الصرف متاح للمدير أو الصيدلي فقط. }
+              @else { الديمو: استخدم أسماء وهمية فقط. }
+            </div>
+            @if (auth.can('purchases')) {
+              <label class="field">اسم المريض <input maxlength="100" [(ngModel)]="rx.patientName" autocomplete="off"></label>
+              <label class="field">اسم الطبيب <input maxlength="100" [(ngModel)]="rx.prescriberName" autocomplete="off"></label>
+              <label class="field">رقم الروشتة <input maxlength="100" [(ngModel)]="rx.prescriptionRef" autocomplete="off"></label>
+            }
+          }
           @if (!auth.can('sell')) {
             <div class="notice">حساب العرض التجريبي للقراءة فقط — مش مسموح بالبيع.</div>
           }
-          <button class="btn block" style="margin-top:10px;padding:13px" [disabled]="!cart().length || !auth.can('sell') || saving()" (click)="checkout()">
+          <button class="btn block" style="margin-top:10px;padding:13px" [disabled]="!cart().length || !auth.can('sell') || saving() || (needsPrescription() && !auth.can('purchases'))" (click)="checkout()">
             @if (saving()) { <span class="spin"></span> } @else {
               <app-icon name="check" [size]="18" /> إتمام البيع — {{ money(total()) }}
             }
@@ -376,6 +388,8 @@ export class PosPage {
   rows = signal<PayLine[]>([{ method: 'cash', amount: 0 }]);
   saving = signal(false);
   approvalOpen = signal(false);
+  rx = { patientName: '', prescriberName: '', prescriptionRef: '' };
+  needsPrescription = computed(() => this.cart().some(line => this.itemOf(line.itemId)?.prescriptionRequired));
   cartOpen = signal(false);
   lastSale = signal<Sale | null>(null);
 
@@ -623,6 +637,7 @@ export class PosPage {
 
   clear() {
     this.cart.set([]);
+    this.rx = { patientName: '', prescriberName: '', prescriptionRef: '' };
     this.setDiscountMode('amount');
     this.discount.set(0);
     this.paid.set(0);
@@ -674,6 +689,7 @@ export class PosPage {
         discount: this.discount(),
         discountMode: this.discountMode(),
         approveDiscount,
+        prescription: this.needsPrescription() ? { ...this.rx } : undefined,
         payments,
         customerName: this.selectedCustomer()?.name || this.customerQuery(),
         customerId: this.selectedCustomer()?.id,

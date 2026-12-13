@@ -23,6 +23,7 @@ export interface Item {
   /** اسم الوحدة الصغرى: شريط / قرص / أمبول */
   smallUnit?: string;
   favorite?: boolean;
+  prescriptionRequired?: boolean;
   sellPrice: number;      // سعر العلبة
   buyPrice: number;       // سعر شراء العلبة
   minStock: number;       // بالوحدات الصغرى
@@ -268,6 +269,19 @@ export interface Stocktake {
   userName: string;
   userId: string;
   shiftId?: string;
+}
+
+export interface DispensingRecord {
+  id: string;
+  invoiceId: string;
+  invoiceNo: string;
+  patientName: string;
+  prescriberName: string;
+  prescriptionRef: string;
+  at: string;
+  pharmacistId: string;
+  pharmacistName: string;
+  lines: { name: string; qty: number; unit: string }[];
 }
 
 export interface DbState {

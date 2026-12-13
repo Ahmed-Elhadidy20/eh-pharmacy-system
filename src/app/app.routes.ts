@@ -25,6 +25,7 @@ export const routes: Routes = [
       { path: 'customers', loadComponent: () => import('./pages/customers').then(m => m.CustomersPage), data: { title: 'العملاء والآجل' }, title: 'العملاء والآجل | نظام إدارة الصيدلية' },
       { path: 'purchases', canActivate: [permGuard('purchases')], loadComponent: () => import('./pages/purchases').then(m => m.PurchasesPage), data: { title: 'المشتريات والتوريد' }, title: 'المشتريات | نظام إدارة الصيدلية' },
       { path: 'suppliers', canActivate: [permGuard('suppliers.edit')], loadComponent: () => import('./pages/suppliers').then(m => m.SuppliersPage), data: { title: 'الموردين' }, title: 'الموردين | نظام إدارة الصيدلية' },
+      { path: 'dispensing', canActivate: [permGuard('purchases')], loadComponent: () => import('./pages/dispensing').then(m => m.DispensingPage), data: { title: 'سجل صرف الروشتات' }, title: 'سجل صرف الروشتات | نظام إدارة الصيدلية' },
       { path: 'stocktake', loadComponent: () => import('./pages/stocktake').then(m => m.StocktakePage), data: { title: 'الجرد والتسويات' }, title: 'الجرد والتسويات | نظام إدارة الصيدلية' },
       { path: 'shifts', loadComponent: () => import('./pages/shifts').then(m => m.ShiftsPage), data: { title: 'الورديات والدرج' }, title: 'الورديات | نظام إدارة الصيدلية' },
       { path: 'audit', canActivate: [permGuard('audit')], loadComponent: () => import('./pages/audit').then(m => m.AuditPage), data: { title: 'سجل الحركات' }, title: 'سجل الحركات | نظام إدارة الصيدلية' },

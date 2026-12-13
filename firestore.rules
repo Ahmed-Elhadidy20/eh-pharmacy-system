@@ -141,8 +141,22 @@ service cloud.firestore {
         allow update: if isAdminIn(storeId) ||
           (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invoiceSeq']));
       }
+      match /dispensing/{id} {
+        allow read: if canOperateIn(storeId);
+        allow create: if canOperateIn(storeId)
+          && request.resource.data.invoiceId == id
+          && request.resource.data.pharmacistId is string
+          && request.resource.data.patientName is string && request.resource.data.patientName.size() > 0 && request.resource.data.patientName.size() <= 100
+          && request.resource.data.prescriberName is string && request.resource.data.prescriberName.size() > 0 && request.resource.data.prescriberName.size() <= 100
+          && request.resource.data.prescriptionRef is string && request.resource.data.prescriptionRef.size() > 0 && request.resource.data.prescriptionRef.size() <= 100
+          && request.resource.data.lines is list && request.resource.data.lines.size() > 0
+          && !exists(/databases/$(database)/documents/stores/$(storeId)/invoices/$(id))
+          && getAfter(/databases/$(database)/documents/stores/$(storeId)/invoices/$(id)).data.userId == request.resource.data.pharmacistId
+          && getAfter(/databases/$(database)/documents/stores/$(storeId)/invoices/$(id)).data.invoiceNo == request.resource.data.invoiceNo;
+        allow update, delete: if false;
+      }
       match /{col}/{docId} {
-        allow read: if inStore(storeId);
+        allow read: if inStore(storeId) && col != 'dispensing';
         allow write: if false;
       }
     }

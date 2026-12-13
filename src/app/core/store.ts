@@ -1,10 +1,10 @@
 import { computed, Injectable, signal } from '@angular/core';
-import { collection, doc, Firestore, getDoc, getDocs, onSnapshot, query, runTransaction, Unsubscribe, where, writeBatch } from 'firebase/firestore';
+import { collection, doc, Firestore, getDoc, getDocs, onSnapshot, orderBy, limit, query, runTransaction, Unsubscribe, where, writeBatch } from 'firebase/firestore';
 import { fbDb } from './firebase';
 import { DiscountMode, discountLimit, quoteDiscounts, refundAmount } from './discounts';
 import { buildSeed, SEED_VERSION } from './seed';
 import {
-  AuditEntry, BackupMeta, Batch, CartLine, Customer, CustomerPayment, DbState, Item, PaymentMethod, PayLine, Purchase, PurchaseLine,
+  AuditEntry, BackupMeta, Batch, CartLine, Customer, CustomerPayment, DbState, DispensingRecord, Item, PaymentMethod, PayLine, Purchase, PurchaseLine,
   ReturnDoc, Role, Sale, SaleLine, Settings, Shift, Supplier, SupplierPayment, SupplierReturn, SupplierReturnLine, User, Stocktake, StocktakeLine } from './models';
 import { daysUntil, paymentLabel, round2, todayISO, uid, ymd, addDays } from './util';
 
@@ -517,6 +517,7 @@ export class Db {
     lines: CartLine[];
     discount: number;
     discountMode?: DiscountMode;
+    prescription?: { patientName: string; prescriberName: string; prescriptionRef: string };
     approveDiscount?: (write: (db: Firestore, manager: { userId: string; userName: string }) => Promise<Sale>) => Promise<Sale>;
     payments: PayLine[];
     customerName?: string;
@@ -529,6 +530,13 @@ export class Db {
     const storeId = this.storeId;
     if (!this.writable || !storeId) throw new Error('الحساب غير مسموح له بالبيع');
     if (!input.lines.length) throw new Error('السلة فاضية');
+
+    const controlled = input.lines.filter(line => st.items.find(i => i.id === line.itemId)?.prescriptionRequired);
+    const rx = input.prescription;
+    if (controlled.length && (!this.canReadPurchases || !rx ||
+      [rx.patientName, rx.prescriberName, rx.prescriptionRef].some(value => !value.trim() || value.trim().length > 100))) {
+      throw new Error('لازم مدير أو صيدلي يسجل اسم المريض والطبيب ورقم الروشتة قبل الصرف.');
+    }
 
     const quote = quoteDiscounts(input.lines, input.discount, input.discountMode ?? 'amount');
     const limit = discountLimit(st.settings.discountLimitPercent);
@@ -667,6 +675,16 @@ export class Db {
         tx.update(settingsRef, { invoiceSeq: seq + 1 });
         for (const { batch, ref } of changedBatches) tx.update(ref, { qty: batch.qty });
         tx.set(saleRef, JSON.parse(JSON.stringify(sale)));
+        if (controlled.length && rx) {
+          const ids = new Set(controlled.map(line => line.itemId));
+          const record: DispensingRecord = {
+            id: saleId, invoiceId: saleId, invoiceNo,
+            patientName: rx.patientName.trim(), prescriberName: rx.prescriberName.trim(), prescriptionRef: rx.prescriptionRef.trim(),
+            at: sale.createdAt, pharmacistId: input.userId, pharmacistName: input.userName,
+            lines: lines.filter(line => ids.has(line.itemId)).map(line => ({ name: line.name, qty: line.qty, unit: line.unitLabel || 'وحدة' })),
+          };
+          tx.set(doc(path, 'dispensing', saleId), record);
+        }
         for (const entry of [aud, ...approvalAudit]) {
           tx.set(doc(path, 'audit', entry.id), JSON.parse(JSON.stringify(entry)));
         }
@@ -674,6 +692,11 @@ export class Db {
       });
     };
     return needsApproval ? input.approveDiscount!(write) : write(fbDb);
+  }
+
+  async dispensingRecords(): Promise<DispensingRecord[]> {
+    const records = await getDocs(query(this.storeCol('dispensing'), orderBy('at', 'desc'), limit(100)));
+    return records.docs.map(d => d.data() as DispensingRecord);
   }
 
   /** المبلغ النقدي الفعلي اللي دخل الدرج من فاتورة */

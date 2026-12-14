@@ -7,6 +7,7 @@ import {
   AuditEntry, BackupMeta, Batch, CartLine, Customer, CustomerPayment, DbState, DispensingRecord, DraftClaim, InsurancePlan, Item, PaymentMethod, PayLine, Purchase, PurchaseLine,
   ReturnDoc, Role, Sale, SaleLine, Settings, Shift, Supplier, SupplierPayment, SupplierReturn, SupplierReturnLine, User, Stocktake, StocktakeLine } from './models';
 import { daysUntil, paymentLabel, round2, todayISO, uid, ymd, addDays } from './util';
+import { ImportRow } from './item-import';
 
 /** اسم كل مجموعة في Firestore مقابل الحقل اللي في الحالة */
 const COLLECTIONS = {
@@ -611,6 +612,39 @@ export class Db {
       input.userName, input.userId ?? '', qty * batch.buyPrice);
     this.commit({ ...st, batches: [...st.batches, batch], audit: [aud, ...st.audit] });
     return batch;
+  }
+
+  /**
+   * استيراد أصناف من إكسل: بينشئ الأصناف وتشغيلاتها الافتتاحية ويسجّل حركة واحدة في السجل.
+   * كل حاجة بتتحفظ مرة واحدة في الآخر (الـflush بيقسّم الكتابة على دفعات 400).
+   */
+  importItems(input: { rows: ImportRow[]; userName: string; userId: string }): { items: number; batches: number } {
+    const st = this.state();
+    const items = st.items.slice();
+    const batches = st.batches.slice();
+    let created = 0;
+    let batched = 0;
+    for (const row of input.rows) {
+      const id = uid('it-');
+      items.unshift({ ...row.item, id, active: true });
+      created++;
+      if (row.qty > 0 && row.expiry) {
+        batches.push({
+          id: uid('b-'),
+          itemId: id,
+          batchNo: row.batchNo || 'OPEN-' + ymd(new Date()),
+          expiry: row.expiry,
+          qty: round2(row.qty),
+          buyPrice: round2(row.item.buyPrice) || 0,
+          createdAt: new Date().toISOString(),
+        });
+        batched++;
+      }
+    }
+    const aud = this.makeAudit('items.import', 'item', 'استيراد من إكسل',
+      `${created} صنف و${batched} تشغيلة افتتاحية`, input.userName, input.userId);
+    this.commit({ ...st, items, batches, audit: [aud, ...st.audit] });
+    return { items: created, batches: batched };
   }
 
   deleteItem(id: string) {

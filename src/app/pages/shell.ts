@@ -62,6 +62,12 @@ interface NavItem { path: string; label: string; icon: string; roles: Role[]; ba
         </header>
 
         <main class="content">
+          @if (!online()) {
+            <div class="alert-warn" style="margin-bottom:12px;background:#fef3c7;border:1px solid #fde68a;color:#92400e;border-radius:12px;padding:10px 12px">
+              <b>مفيش نت دلوقتي.</b> البيع شغال على الجهاز، وأرقام الفواتير الجديدة بتبدأ بـ <bdi>OFF</bdi>.
+              <div class="tiny" style="margin-top:4px">لما النت يرجع كل حاجة بتترفع لوحدها من غير ما تعمل حاجة. متقفلش التاب قبل كده.</div>
+            </div>
+          }
           @if (db.syncError()) {
             <div class="alert-err" style="margin-bottom:12px">
               <b>مشكلة في الحفظ على السيرفر:</b> {{ db.syncError() }}
@@ -140,7 +146,11 @@ export class Shell {
     return list;
   });
 
+  online = signal(typeof navigator === 'undefined' ? true : navigator.onLine);
+
   constructor() {
+    window.addEventListener('online', () => this.online.set(true));
+    window.addEventListener('offline', () => this.online.set(false));
     this.router.events.subscribe(() => this.syncTitle());
     this.syncTitle();
     // النسخ على جهاز العميل (بيشتغل والنظام مفتوح — المتصفح مش بيسمح بيه والتطبيق مقفول)

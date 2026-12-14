@@ -108,6 +108,8 @@ export interface Sale {
   discountApproval?: { userId: string; userName: string; at: string; amount: number; limitPercent: number };
   /** الوردية اللي اتعملت فيها الفاتورة */
   shiftId?: string;
+  /** اتعملت والجهاز أوفلاين — رقمها بيبدأ بـ OFF واترفعت لما النت رجع */
+  offline?: boolean;
   /** الدفع المقسم: أكتر من طريقة في نفس الفاتورة */
   payments?: PayLine[];
   voided?: boolean;

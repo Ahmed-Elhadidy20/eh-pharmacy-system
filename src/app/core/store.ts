@@ -659,6 +659,28 @@ export class Db {
   }
 
   // ---------- البيع ----------
+  /** عداد فواتير محلي للبيع أوفلاين — أرقامه بتبدأ بـ OFF عشان متتعارضش مع أرقام السيرفر */
+  private nextOfflineSeq(tag: string): number {
+    const key = `eh-off-seq-${tag}`;
+    let n = Number(localStorage.getItem(key) ?? '0');
+    if (!Number.isSafeInteger(n) || n < 0) n = 0;
+    n += 1;
+    localStorage.setItem(key, String(n));
+    return n;
+  }
+
+  /** بنجرّب الكتابة العادية، ولو النت قطع بنروح للطريق المحلي */
+  private async withOffline<T>(online: () => Promise<T>, offline: () => Promise<T>): Promise<T> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return offline();
+    try {
+      return await online();
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      if (/offline|unavailable|network|Failed to get document|Failed to fetch/i.test(msg)) return offline();
+      throw e;
+    }
+  }
+
   async sell(input: {
     lines: CartLine[];
     discount: number;
@@ -843,7 +865,64 @@ export class Db {
         return sale;
       });
     };
-    return needsApproval ? input.approveDiscount!(write) : write(fbDb);
+    const writeOffline = async (): Promise<Sale> => {
+      if (this.storeId !== storeId || !this.writable) throw new Error('الجلسة اتغيرت. راجع السلة وسجّل الدخول تاني.');
+      const date = new Date();
+      const tag = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}`;
+      const seq = this.nextOfflineSeq(tag);
+      const invoiceNo = `OFF-${tag}-${String(seq).padStart(4, '0')}`;
+      const saleId = uid('sale-');
+      const sale: Sale = {
+        id: saleId,
+        invoiceNo,
+        lines,
+        subtotal,
+        discount,
+        total,
+        payment,
+        paid,
+        change: round2(Math.max(0, tendered - total)),
+        payments: pays,
+        customerName: input.customerId ? this.customer(input.customerId)?.name : (input.customerName?.trim() || undefined),
+        customerId: input.customerId,
+        createdAt: new Date().toISOString(),
+        userId: input.userId,
+        userName: input.userName,
+        status: 'completed',
+        returnedTotal: 0,
+        shiftId: input.shiftId,
+        offline: true,
+      };
+      const aud = this.makeAudit(
+        'sale.offline', 'invoice', invoiceNo,
+        `بيع أوفلاين ${lines.length} صنف بمبلغ ${total} — هيتزامن لما النت يرجع`,
+        input.userName, input.userId, total,
+      );
+      const path = doc(fbDb, 'stores', storeId);
+      const priorBatches = new Map(st.batches.map(x => [x.id, x]));
+      const changed = batches
+        .filter(x => x.qty !== priorBatches.get(x.id)?.qty)
+        .map(x => ({ batch: x, ref: doc(path, 'batches', x.id) }));
+      const b = writeBatch(fbDb);
+      for (const { batch, ref } of changed) b.update(ref, { qty: batch.qty });
+      b.set(doc(path, 'invoices', saleId), JSON.parse(JSON.stringify(sale)));
+      b.set(doc(path, 'audit', aud.id), JSON.parse(JSON.stringify(aud)));
+      await b.commit();
+      // الشاشة تتحدث فورًا من غير ما نستنى السيرفر
+      const cur = this.state();
+      this.state.set({
+        ...cur,
+        sales: [sale, ...cur.sales],
+        batches: cur.batches.map(x => {
+          const hit = changed.find(c => c.batch.id === x.id);
+          return hit ? { ...x, qty: hit.batch.qty } : x;
+        }),
+        audit: [aud, ...cur.audit],
+      });
+      return sale;
+    };
+    if (needsApproval) return input.approveDiscount!(write);
+    return this.withOffline(() => write(fbDb), writeOffline);
   }
 
   async dispensingRecords(): Promise<DispensingRecord[]> {

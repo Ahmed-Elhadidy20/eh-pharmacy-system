@@ -130,14 +130,31 @@ export class LoginPage {
   demoMode = signal(false);
 
   constructor() {
-    if (this.auth.isLoggedIn()) { this.router.navigateByUrl('/dashboard'); return; }
-    // زر «جرّب النظام» في صفحة البيع بيوصل هنا بـ?demo=1
-    const q = new URLSearchParams(window.location.search);
-    if (q.get('demo') === '1') {
+    const wantsDemo = new URLSearchParams(window.location.search).get('demo') === '1';
+    if (this.auth.isLoggedIn()) {
+      if (wantsDemo) this.clearDemoParam();
+      this.router.navigateByUrl('/dashboard');
+      return;
+    }
+    // زر «جرّب النظام» في صفحة البيع، ولينك «ادخل بحساب تجريبي» في البورتفوليو، بيوصلوا هنا بـ?demo=1
+    if (wantsDemo) {
       this.username = 'demo';
       this.password = '123456';
       this.demoMode.set(true);
+      // بندخل لوحدنا بعد ما الشاشة تترسم، عشان الزائر ميعملش أي خطوة
+      setTimeout(() => {
+        if (!this.loading() && !this.auth.isLoggedIn()) void this.submit();
+      }, 0);
     }
+  }
+
+  /** بنشيل ?demo من اللينك بعد الدخول، عشان الريلود ميعملش دخول تلقائي كل مرة */
+  private clearDemoParam(): void {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('demo')) return;
+    url.searchParams.delete('demo');
+    const qs = url.searchParams.toString();
+    window.history.replaceState(null, '', url.pathname + (qs ? '?' + qs : '') + url.hash);
   }
 
   storeName(): string { return this.db.settings().storeName; }
@@ -149,7 +166,8 @@ export class LoginPage {
     this.loading.set(true);
     const err = await this.auth.login(this.username, this.password);
     this.loading.set(false);
-    if (err) this.error.set(err);
-    else this.router.navigateByUrl('/dashboard');
+    if (err) { this.error.set(err); return; }
+    this.clearDemoParam();
+    this.router.navigateByUrl('/dashboard');
   }
 }

@@ -5,6 +5,7 @@ import { Auth } from '../core/auth';
 import { Db } from '../core/store';
 import { Item } from '../core/models';
 import { daysUntil, downloadCsv, fmtDate, money, moneyShort, uid } from '../core/util';
+import { ImportResult, parseItemsFile, TEMPLATE_HEADERS, templateCsv } from '../core/item-import';
 import { Icon } from '../shared/icon';
 import { Toast } from '../core/toast';
 
@@ -32,6 +33,7 @@ const BLANK: Item = {
             <button class="btn ghost sm" (click)="exportCsv()"><app-icon name="download" [size]="15" /> تصدير Excel</button>
           }
           @if (auth.can('items.edit')) {
+            <button class="btn ghost sm" (click)="openImport()"><app-icon name="upload" [size]="15" /> استيراد من إكسل</button>
             <button class="btn" (click)="openNew()"><app-icon name="plus" [size]="16" /> صنف جديد</button>
           }
         </div>
@@ -120,6 +122,77 @@ const BLANK: Item = {
         </div>
       </div>
     </div>
+
+    @if (importOpen()) {
+      <div class="overlay" (click)="closeImport()">
+        <div class="modal wide" (click)="$event.stopPropagation()">
+          <div class="modal-head">
+            <h3>استيراد أصناف من إكسل</h3>
+            <button class="icon-btn" (click)="closeImport()"><app-icon name="close" [size]="16" /></button>
+          </div>
+          <div class="modal-body">
+            <div class="note small">
+              نزّل القالب، املا الأصناف، وبعدين ارفع الملف. الأعمدة المطلوبة: <b>الاسم التجاري</b> و<b>سعر البيع</b>.
+              لو حطيت كمية لازم تحط تاريخ انتهاء. الملف بيقبل .xlsx و.csv، والحد الأقصى 5000 صنف في المرة.
+            </div>
+            <div class="row wrap" style="gap:8px;margin:12px 0">
+              <button class="btn ghost sm" (click)="downloadTemplate()"><app-icon name="download" [size]="15" /> نزّل القالب (CSV)</button>
+              <label class="btn sm" style="cursor:pointer">
+                <app-icon name="upload" [size]="15" /> اختار الملف
+                <input type="file" accept=".xlsx,.xls,.csv" style="display:none" (change)="onImportFile($event)">
+              </label>
+              @if (importFile()) { <span class="tiny muted">{{ importFile() }}</span> }
+            </div>
+            @if (importBusy()) { <div class="tiny muted">بقرأ الملف…</div> }
+
+            @if (importResult(); as res) {
+              <div class="row wrap" style="gap:10px;margin-top:6px">
+                <span class="badge ok">{{ res.rows.length }} صف جاهز</span>
+                @if (res.problems.length) { <span class="badge warn">{{ res.problems.length }} صف فيه مشكلة</span> }
+                <span class="tiny muted">من إجمالي {{ res.totalRows }} صف في الملف</span>
+              </div>
+              @if (res.problems.length) {
+                <div class="table-wrap" style="max-height:220px;overflow:auto;margin-top:10px">
+                  <table>
+                    <thead><tr><th style="width:70px">سطر</th><th>المشكلة</th></tr></thead>
+                    <tbody>
+                      @for (p of res.problems.slice(0, 50); track p.row + p.message) {
+                        <tr><td>{{ p.row }}</td><td class="small">{{ p.message }}</td></tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+                @if (res.problems.length > 50) { <div class="tiny muted">فيه مشاكل تانية كتير — أول 50 بس ظاهرين.</div> }
+              }
+              @if (res.rows.length) {
+                <div class="table-wrap" style="max-height:220px;overflow:auto;margin-top:10px">
+                  <table>
+                    <thead><tr><th>الصنف</th><th>سعر البيع</th><th>الكمية</th><th>الانتهاء</th></tr></thead>
+                    <tbody>
+                      @for (r of res.rows.slice(0, 30); track r.item.tradeName + r.batchNo) {
+                        <tr>
+                          <td>{{ r.item.tradeName }}</td>
+                          <td>{{ money(r.item.sellPrice) }}</td>
+                          <td>{{ r.qty || '—' }}</td>
+                          <td>{{ r.expiry || '—' }}</td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+                @if (res.rows.length > 30) { <div class="tiny muted">معروض أول 30 صنف من {{ res.rows.length }}.</div> }
+              }
+            }
+          </div>
+          <div class="modal-foot">
+            <button class="btn" [disabled]="!importResult()?.rows?.length" (click)="runImport()">
+              استورد {{ importResult()?.rows?.length || 0 }} صنف
+            </button>
+            <button class="btn ghost" (click)="closeImport()">إلغاء</button>
+          </div>
+        </div>
+      </div>
+    }
 
     @if (editing()) {
       <div class="overlay" (click)="editing.set(null)">
@@ -341,6 +414,56 @@ export class ItemsPage {
   nearestExpiry(id: string): string | null {
     const bs = this.db.batchesOf(id).filter(b => b.qty > 0);
     return bs.length ? bs[0].expiry : null;
+  }
+
+  importOpen = signal(false);
+  importBusy = signal(false);
+  importFile = signal('');
+  importResult = signal<ImportResult | null>(null);
+  templateHeaders = TEMPLATE_HEADERS;
+
+  openImport() {
+    this.importResult.set(null);
+    this.importFile.set('');
+    this.importBusy.set(false);
+    this.importOpen.set(true);
+  }
+
+  closeImport() { this.importOpen.set(false); }
+
+  downloadTemplate() {
+    const rows = templateCsv().replace(/^\uFEFF/, '').split('\r\n').map(line => line.split(','));
+    downloadCsv('قالب-استيراد-الأصناف.csv', rows);
+  }
+
+  async onImportFile(ev: Event) {
+    const input = ev.target as HTMLInputElement;
+    const file = input.files && input.files[0];
+    if (!file) return;
+    this.importBusy.set(true);
+    this.importResult.set(null);
+    try {
+      const existing = new Set(this.db.items().map(i => i.barcode).filter(Boolean));
+      const res = await parseItemsFile(file, { existingBarcodes: existing });
+      this.importFile.set(file.name);
+      this.importResult.set(res);
+      if (!res.rows.length) this.toast.show('مفيش صفوف صالحة في الملف — شوف المشاكل تحت', 'err');
+    } catch (e) {
+      this.toast.show((e as Error)?.message || 'مش قادر أقرأ الملف', 'err');
+    } finally {
+      this.importBusy.set(false);
+      input.value = '';
+    }
+  }
+
+  runImport() {
+    const res = this.importResult();
+    if (!res || !res.rows.length) return;
+    const u = this.auth.user();
+    const out = this.db.importItems({ rows: res.rows, userName: u?.name ?? '', userId: u?.id ?? '' });
+    this.closeImport();
+    this.importResult.set(null);
+    this.toast.show(`تم استيراد ${out.items} صنف و${out.batches} تشغيلة افتتاحية`);
   }
 
   openNew() {

@@ -2,6 +2,7 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
+import { DeviceBackup } from '../core/device-backup';
 import { Role } from '../core/models';
 import { roleLabel } from '../core/util';
 import { Icon } from '../shared/icon';
@@ -88,6 +89,7 @@ export class Shell {
   auth = inject(Auth);
   private db = inject(Db);
   private router = inject(Router);
+  private deviceBackup = inject(DeviceBackup);
 
   user = this.auth.user;
   roleLabel = roleLabel;
@@ -141,6 +143,8 @@ export class Shell {
   constructor() {
     this.router.events.subscribe(() => this.syncTitle());
     this.syncTitle();
+    // النسخ على جهاز العميل (بيشتغل والنظام مفتوح — المتصفح مش بيسمح بيه والتطبيق مقفول)
+    this.deviceBackup.start(() => this.db.snapshotPayload());
     // نسخة احتياطية يومية تلقائية أول ما المدير يفتح النظام
     if (this.auth.can('settings')) {
       setTimeout(() => {

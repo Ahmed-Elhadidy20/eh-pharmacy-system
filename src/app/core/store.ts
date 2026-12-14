@@ -1403,6 +1403,11 @@ export class Db {
     return this.backups()[0];
   }
 
+  /** نص البيانات الحالي — بيستخدمه النسخ على جهاز العميل (قراءة بس، مش بيغيّر أي حاجة) */
+  snapshotPayload(): string {
+    return this.backupPayload();
+  }
+
   /** كل بيانات النظام كنص واحد — ده اللي بيتحفظ وبيترجع */
   private backupPayload(): string {
     const st = this.state();

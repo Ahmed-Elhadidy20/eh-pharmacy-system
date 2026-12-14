@@ -2,6 +2,7 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
+import { DeviceBackup } from '../core/device-backup';
 import { BackupMeta, Role, Settings, User } from '../core/models';
 import { discountLimit } from '../core/discounts';
 import { fmtDateTime, roleLabel, uid } from '../core/util';
@@ -117,11 +118,7 @@ import { Toast } from '../core/toast';
             </button>
             <button class="btn ghost sm" [disabled]="busy()" (click)="downloadBackup()">تنزيل نسخة على الجهاز (JSON)</button>
           </div>
-          <div class="tiny" [class.device-warn]="deviceBackupStale()" [class.muted]="!deviceBackupStale()">
-            آخر مرة نزّلت نسخة على جهازك:
-            <b>{{ lastDeviceBackup() ? when(lastDeviceBackup()) : 'لسه منزّلتش' }}</b>
-            @if (deviceBackupStale()) { <span class="badge warn">عدّى 7 أيام — نزّل نسخة على جهازك</span> }
-          </div>
+
 
           @if (backups().length) {
             <div class="table-wrap">
@@ -147,6 +144,70 @@ import { Toast } from '../core/toast';
           <div class="note small">
             النسخة بتتحفظ على السيرفر تلقائيًا مرة كل 24 ساعة أول ما المدير يفتح النظام، وبتحتوي الأصناف والتشغيلات والفواتير
             والمرتجعات والمشتريات والعملاء والورديات والإعدادات. الاستعادة بتسأل تأكيد وبتتسجل في سجل الحركات.
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>نسخة احتياطية على جهازك</h3>
+          <span class="badge" [class.ok]="device.settings().enabled" [class.warn]="!device.settings().enabled">
+            {{ device.settings().enabled ? 'شغالة' : 'متوقفة' }}
+          </span>
+        </div>
+        <div class="card-body stack">
+          <label class="row small" style="gap:8px">
+            <input type="checkbox" style="width:auto" [checked]="device.settings().enabled" (change)="toggleDevice($event)">
+            نسخة تلقائية على الجهاز (غير النسخ اللي على السيرفر)
+          </label>
+
+          <div class="row wrap" style="gap:12px;align-items:flex-end">
+            <div class="field" style="min-width:190px">
+              <label>مكان الحفظ</label>
+              <select [ngModel]="device.settings().mode" (ngModelChange)="setDeviceMode($event)">
+                <option value="downloads">مجلد التنزيلات</option>
+                <option value="folder">فولدر أو هارد مختار</option>
+              </select>
+            </div>
+            <div class="field" style="min-width:150px">
+              <label>كل</label>
+              <select [ngModel]="device.settings().intervalHours" (ngModelChange)="setDeviceInterval($event)">
+                <option [ngValue]="6">6 ساعات</option>
+                <option [ngValue]="12">12 ساعة</option>
+                <option [ngValue]="24">يوم</option>
+                <option [ngValue]="168">أسبوع</option>
+              </select>
+            </div>
+            <div class="field" style="min-width:150px">
+              <label>عدد النسخ المحفوظة</label>
+              <select [ngModel]="device.settings().keep" (ngModelChange)="setDeviceKeep($event)">
+                <option [ngValue]="7">7 نسخ</option>
+                <option [ngValue]="14">14 نسخة</option>
+                <option [ngValue]="30">30 نسخة</option>
+              </select>
+            </div>
+            <button class="btn ghost sm" (click)="pickFolder()">اختار فولدر / هارد خارجي</button>
+            <button class="btn sm" [disabled]="device.state() === 'running'" (click)="deviceNow()">
+              @if (device.state() === 'running') { <span class="spin"></span> } @else { نسخة على الجهاز الآن }
+            </button>
+          </div>
+
+          <div class="tiny">
+            آخر نسخة على الجهاز:
+            <b>{{ device.lastAt() ? when(device.lastAt()) : 'لسه مفيش' }}</b>
+            @if (device.lastWhere()) { <span class="muted">— {{ device.lastWhere() }}</span> }
+            @if (device.stale()) { <span class="badge warn">عدّى 7 أيام — نزّل نسخة على جهازك</span> }
+          </div>
+          @if (device.folderName()) {
+            <div class="tiny muted">الفولدر المختار: <b>{{ device.folderName() }}</b></div>
+          }
+          @if (device.message()) {
+            <div class="tiny" [class.device-warn]="device.state() === 'error'" [class.muted]="device.state() !== 'error'">{{ device.message() }}</div>
+          }
+          <div class="note small">
+            النسخة بتتنفذ والنظام مفتوح في تاب — المتصفح مش بيسمح للموقع يكتب على الجهاز والتطبيق مقفول.
+            لو الفولدر اتقفل أو الهارد اتفصل، النسخة بتنزل في التنزيلات تلقائي ومفيش نسخة بتضيع.
+            المتصفح مش بيسمح للموقع يمسح من التنزيلات، فعدد النسخ بيتطبق على الفولدر المختار بس.
           </div>
         </div>
       </div>
@@ -292,6 +353,7 @@ import { Toast } from '../core/toast';
 })
 export class SettingsPage {
   private db = inject(Db);
+  device = inject(DeviceBackup);
   auth = inject(Auth);
   private toast = inject(Toast);
 
@@ -314,6 +376,35 @@ export class SettingsPage {
     const lb = this.lastBackup();
     return !lb || Date.now() - Date.parse(lb.at) > 24 * 3600 * 1000;
   });
+
+  toggleDevice(e: Event) {
+    const on = (e.target as HTMLInputElement).checked;
+    this.device.update({ enabled: on });
+    if (on && this.device.due()) void this.device.runNow('تشغيل النسخ التلقائي');
+  }
+
+  setDeviceMode(mode: 'downloads' | 'folder') {
+    this.device.update({ mode });
+    if (mode === 'folder' && !this.device.folderName()) {
+      this.device.message.set('اضغط «اختار فولدر / هارد خارجي» واختار المكان اللي النسخ تتكتب فيه.');
+    }
+  }
+
+  setDeviceInterval(hours: number) { this.device.update({ intervalHours: +hours }); }
+
+  setDeviceKeep(keep: number) { this.device.update({ keep: +keep }); }
+
+  async pickFolder() {
+    const ok = await this.device.pickFolder();
+    if (ok) this.toast.show('اتحفظ الفولدر — النسخ هتتكتب فيه تلقائي', 'ok');
+    else if (this.device.message()) this.toast.show(this.device.message(), 'err');
+  }
+
+  async deviceNow() {
+    const ok = await this.device.runNow('يدوي');
+    if (ok) this.toast.show('اتحفظت نسخة على الجهاز', 'ok');
+    else if (this.device.message()) this.toast.show(this.device.message(), 'err');
+  }
 
   async makeBackup() {
     const u = this.auth.user();
@@ -346,6 +437,8 @@ export class SettingsPage {
       const at = new Date().toISOString();
       localStorage.setItem('eh-last-device-backup', at);
       this.lastDeviceBackup.set(at);
+      this.device.lastAt.set(at);
+      this.device.lastWhere.set('مجلد التنزيلات');
       this.toast.show('تم تنزيل النسخة على جهازك', 'ok');
     } catch (e) {
       this.toast.show((e as Error).message, 'err');

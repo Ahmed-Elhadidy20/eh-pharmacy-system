@@ -33,12 +33,17 @@ CLOUDFLARE_API_TOKEN="$TOK" CLOUDFLARE_ACCOUNT_ID=08869133ad86e795cbbff180b4daab
   npx wrangler pages deploy "$OUT" --project-name eh-pharmacy-system --branch main --commit-dirty=true 2>&1 | tail -3
 
 echo "== التحقق من اللايف =="
-sleep 4
-LIVE_MAIN=$(curl -s -H 'Cache-Control: no-cache' "https://eh-pharmacy-system.pages.dev/?x=$RANDOM" | grep -o 'main-[A-Za-z0-9_-]*\.js' | head -1)
-LIVE_HASH=$(curl -s "https://eh-pharmacy-system.pages.dev/$LIVE_MAIN" | sha256sum | cut -d' ' -f1)
-echo "لايف: $LIVE_MAIN — الهاش: $LIVE_HASH"
-if [[ "$LIVE_HASH" != "$LOCAL_HASH" ]]; then
-  echo "تحذير: هاش اللايف مش مطابق للمحلي — راجع النشر"
-  exit 2
-fi
-echo "تم — اللايف مطابق للمحلي"
+# النشر بياخد ثواني لحد ما يوصل لكل الحواف — بنعيد الفحص لحد 20 ثانية
+for i in $(seq 1 10); do
+  sleep 2
+  LIVE_MAIN=$(curl -s -H 'Cache-Control: no-cache' "https://eh-pharmacy-system.pages.dev/?x=$RANDOM$i" | grep -o 'main-[A-Za-z0-9_-]*\.js' | head -1)
+  LIVE_HASH=$(curl -s "https://eh-pharmacy-system.pages.dev/$LIVE_MAIN" | sha256sum | cut -d' ' -f1)
+  if [[ "$LIVE_HASH" == "$LOCAL_HASH" ]]; then
+    echo "لايف: $LIVE_MAIN — الهاش: $LIVE_HASH"
+    echo "تم — اللايف مطابق للمحلي (محاولة $i)"
+    exit 0
+  fi
+done
+echo "لايف: $LIVE_MAIN — الهاش: $LIVE_HASH (المحلي: $LOCAL_HASH)"
+echo "تحذير: هاش اللايف مش مطابق للمحلي بعد 20 ثانية — راجع النشر"
+exit 2

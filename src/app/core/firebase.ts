@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from 'firebase/firestore';
 
 /**
  * إعدادات Firebase لمشروع eh-pharmacy-system (خطة Spark المجانية).
@@ -18,7 +18,10 @@ export const firebaseConfig = {
 
 export const fbApp = initializeApp(firebaseConfig);
 export const fbAuth = getAuth(fbApp);
-export const fbDb = getFirestore(fbApp);
+// تخزين محلي دائم: الشاشات بتفتح والبيانات موجودة حتى لو النت قطع، والكتابة بتدخل طابور وترفع لوحدها
+export const fbDb = initializeFirestore(fbApp, {
+  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+});
 
 /** اسم المستخدم في شاشة الدخول بيتحول لإيميل داخلي على الدومين ده */
 export const EMAIL_DOMAIN = 'ehpharmacy.app';

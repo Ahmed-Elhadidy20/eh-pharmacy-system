@@ -28,7 +28,7 @@ const BLANK: Item = {
             — إجمالي {{ listUnits() }} وحدة في المخزون
           </p>
         </div>
-        <div class="row">
+        <div class="row wrap">
           @if (auth.can('profit')) {
             <button class="btn ghost sm" (click)="exportCsv()"><app-icon name="download" [size]="15" /> تصدير Excel</button>
           }

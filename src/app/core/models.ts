@@ -61,6 +61,10 @@ export interface SaleLine {
   netTotal?: number;
   /** اسم الوحدة المباعة وقت البيع (علبة / شريط) */
   unitLabel?: string;
+  /** كود التتبع الدوائي (DataMatrix): التشغيلة والصلاحية والرقم التسلسلي زي ما اتقرأوا */
+  scannedBatch?: string;
+  scannedExpiry?: string;
+  serial?: string;
   /** توزيع الكمية على التشغيلات (FEFO) — أساس إلغاء الفاتورة بدقة */
   allocs?: Array<{ batchId: string; qty: number }>;
 }

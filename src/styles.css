@@ -134,6 +134,9 @@ tbody tr:last-child td{border-bottom:none}
   .bottom-nav{display:flex;position:fixed;bottom:0;inset-inline:0;background:rgba(255,255,255,.96);backdrop-filter:blur(10px);border-top:1px solid var(--border);z-index:50;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
   .bottom-nav a{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:10.5px;font-weight:700;color:#64748b;padding:6px 2px;border-radius:10px}
   .bottom-nav a.active{color:var(--brand);background:var(--brand-soft)}
+  /* سبع أيام على شاشة 360 — نضغط الخط والأيقونة شوية عشان الكلام ما يتقطعش */
+  .bottom-nav a{min-width:0}
+  .bottom-nav a span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   h1{font-size:19px}
 }
 
@@ -185,6 +188,13 @@ input,textarea,select,[contenteditable="true"],[contenteditable=""]{user-select:
 .sync-chip{display:inline-flex;align-items:center;gap:6px;background:#f1f5f9;color:#475569;border:1px solid #e2e8f0;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:700;cursor:pointer}
 .sync-chip:hover{background:#e2e8f0}
 .sync-chip .num{font-variant-numeric:tabular-nums}
+
+@media(max-width:420px){
+  .bottom-nav{padding:5px 2px calc(5px + env(safe-area-inset-bottom))}
+  .bottom-nav a{font-size:9px;padding:5px 0;gap:1px;letter-spacing:-0.1px}
+  .bottom-nav a app-icon svg{width:18px;height:18px}
+  .bottom-nav a span{overflow:visible;text-overflow:clip}
+}
 
 @media(max-width:640px){
   /* الجرد على الموبايل: كل صنف كارت — الصنف فوق، والرصيد والمعدود والفرق تحته */

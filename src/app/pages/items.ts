@@ -6,6 +6,7 @@ import { Db } from '../core/store';
 import { Item } from '../core/models';
 import { daysUntil, downloadCsv, fmtDate, money, moneyShort, uid } from '../core/util';
 import { ImportResult, parseItemsFile, TEMPLATE_HEADERS, templateCsv } from '../core/item-import';
+import { PricePreview, priceTemplateCsv, previewPriceFile } from '../core/price-update';
 import { Icon } from '../shared/icon';
 import { Picker } from '../shared/picker';
 import { Toast } from '../core/toast';
@@ -35,6 +36,7 @@ const BLANK: Item = {
           }
           @if (auth.can('items.edit')) {
             <button class="btn ghost sm" (click)="openImport()"><app-icon name="upload" [size]="15" /> استيراد من إكسل</button>
+            <button class="btn ghost sm" (click)="openPrices()"><app-icon name="download" [size]="15" /> تحديث الأسعار من ملف</button>
             <button class="btn" (click)="openNew()"><app-icon name="plus" [size]="16" /> صنف جديد</button>
           }
         </div>
@@ -118,6 +120,79 @@ const BLANK: Item = {
         </div>
       </div>
     </div>
+
+    @if (priceOpen()) {
+      <div class="overlay" (click)="closePrices()">
+        <div class="modal wide" (click)="$event.stopPropagation()">
+          <div class="modal-head">
+            <h3>تحديث الأسعار من ملف</h3>
+            <button class="icon-btn" (click)="closePrices()"><app-icon name="close" [size]="16" /></button>
+          </div>
+          <div class="modal-body">
+            <div class="note small">
+              الملف لازم يكون فيه عمود <b>سعر البيع</b>، ومعاه <b>الباركود</b> أو <b>الاسم التجاري</b> عشان نعرف الصنف.
+              بنطابق بالباركود الأول. كل تغيير بيتسجل في سجل الحركات بالسعر القديم والجديد واسم اللي عدّل.
+            </div>
+            <div class="row wrap" style="gap:8px;margin:12px 0">
+              <button class="btn ghost sm" (click)="downloadPriceTemplate()"><app-icon name="download" [size]="15" /> نزّل قالب الأسعار</button>
+              <label class="btn sm" style="cursor:pointer">
+                <app-icon name="upload" [size]="15" /> اختار ملف الأسعار
+                <input type="file" accept=".xlsx,.xls,.csv" style="display:none" (change)="onPriceFile($event)">
+              </label>
+              @if (priceFile()) { <span class="tiny muted">{{ priceFile() }}</span> }
+            </div>
+            @if (priceBusy()) { <div class="tiny muted">بقرأ الملف…</div> }
+
+            @if (pricePreview(); as pv) {
+              <div class="row wrap" style="gap:10px;margin-top:6px">
+                <span class="badge ok">{{ pv.matches.length }} صنف هيتغيّر سعره</span>
+                @if (pv.unchanged) { <span class="badge">{{ pv.unchanged }} زي ما هو</span> }
+                @if (pv.problems.length) { <span class="badge warn">{{ pv.problems.length }} صف مشكلة</span> }
+                <span class="tiny muted">من {{ pv.totalRows }} صف</span>
+              </div>
+              @if (pv.matches.length) {
+                <div class="table-wrap" style="max-height:260px;overflow:auto;margin-top:10px">
+                  <table>
+                    <thead><tr><th>الصنف</th><th>السعر القديم</th><th>السعر الجديد</th><th>الفرق</th></tr></thead>
+                    <tbody>
+                      @for (m of pv.matches.slice(0, 100); track m.itemId) {
+                        <tr>
+                          <td>{{ m.name }}</td>
+                          <td class="num">{{ money(m.oldPrice) }}</td>
+                          <td class="num" style="font-weight:700">{{ money(m.newPrice) }}</td>
+                          <td class="num" [style.color]="m.newPrice >= m.oldPrice ? '#15803d' : '#b91c1c'">
+                            {{ m.newPrice >= m.oldPrice ? '+' : '' }}{{ money(m.newPrice - m.oldPrice) }}
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+                @if (pv.matches.length > 100) { <div class="tiny muted">أول 100 صنف ظاهرين — الباقي هيتطبق زي ما هو في الملف.</div> }
+              }
+              @if (pv.problems.length) {
+                <div class="table-wrap" style="max-height:160px;overflow:auto;margin-top:10px">
+                  <table>
+                    <thead><tr><th style="width:70px">سطر</th><th>المشكلة</th></tr></thead>
+                    <tbody>
+                      @for (p of pv.problems.slice(0, 50); track p.row + p.message) {
+                        <tr><td>{{ p.row }}</td><td class="small">{{ p.message }}</td></tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              }
+            }
+          </div>
+          <div class="modal-foot">
+            <button class="btn" [disabled]="!pricePreview()?.matches?.length" (click)="applyPrices()">
+              طبّق {{ pricePreview()?.matches?.length || 0 }} تغيير سعر
+            </button>
+            <button class="btn ghost" (click)="closePrices()">إلغاء</button>
+          </div>
+        </div>
+      </div>
+    }
 
     @if (importOpen()) {
       <div class="overlay" (click)="closeImport()">
@@ -430,6 +505,63 @@ export class ItemsPage {
   importFile = signal('');
   importResult = signal<ImportResult | null>(null);
   templateHeaders = TEMPLATE_HEADERS;
+
+  priceOpen = signal(false);
+  priceBusy = signal(false);
+  priceFile = signal('');
+  pricePreview = signal<PricePreview | null>(null);
+
+  openPrices() {
+    this.pricePreview.set(null);
+    this.priceFile.set('');
+    this.priceBusy.set(false);
+    this.priceOpen.set(true);
+  }
+
+  closePrices() { this.priceOpen.set(false); }
+
+  downloadPriceTemplate() {
+    const blob = new Blob([priceTemplateCsv()], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'اسعار-الأصناف.csv';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+
+  async onPriceFile(ev: Event) {
+    const input = ev.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    this.priceBusy.set(true);
+    this.pricePreview.set(null);
+    try {
+      const pv = await previewPriceFile(file, this.db.items());
+      this.priceFile.set(file.name);
+      this.pricePreview.set(pv);
+    } catch (e) {
+      this.toast.show((e as Error).message || 'مش قادر أقرأ الملف', 'err');
+    } finally {
+      this.priceBusy.set(false);
+    }
+  }
+
+  applyPrices() {
+    const pv = this.pricePreview();
+    const u = this.auth.user();
+    if (!pv || !pv.matches.length || !u) return;
+    try {
+      const res = this.db.updatePrices(
+        pv.matches.map(m => ({ itemId: m.itemId, newPrice: m.newPrice, newBuyPrice: m.newBuyPrice })),
+        u.name, u.id,
+      );
+      this.toast.show(`اتحدّث سعر ${res.changed} صنف — كل تغيير مسجل في سجل الحركات`, 'ok');
+      this.closePrices();
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    }
+  }
 
   openImport() {
     this.importResult.set(null);

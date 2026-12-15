@@ -1,4 +1,5 @@
 import { bootstrapApplication } from '@angular/platform-browser';
+import { logError } from './app/core/error-log';
 import { appConfig } from './app/app.config';
 import { App } from './app/app';
 
@@ -74,6 +75,7 @@ document.addEventListener('visibilitychange', () => {
 // شبكة أمان: لو حصل خطأ تحميل ملف (إصدار قديم) نحدّث الصفحة مرة واحدة بس
 window.addEventListener('unhandledrejection', (e) => {
   const msg = String((e.reason && (e.reason.message || e.reason)) ?? '');
+  logError(e.reason, 'promise');
   if (/dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(msg)) {
     if (sessionStorage.getItem(RELOAD_FLAG) === '1') {
       sessionStorage.removeItem(RELOAD_FLAG);
@@ -84,6 +86,7 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 window.addEventListener('error', (e) => {
   const msg = String(e.message ?? '');
+  if (!/dynamically imported module|Importing a module script failed|ChunkLoadError/i.test(msg)) logError(e.error ?? msg, 'error');
   if (/dynamically imported module|Importing a module script failed/i.test(msg)) {
     if (sessionStorage.getItem(RELOAD_FLAG) === '1') return;
     applyUpdate();

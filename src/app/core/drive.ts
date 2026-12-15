@@ -22,7 +22,7 @@ export const DRIVE_CONFIG: DriveConfig = {
    * بيتضافوا كـtest users — الحد ١٠٠ مستخدم). كل عميل بيدخل بحساب جوجل بتاعه،
    * فالملفات بتتحط في درايفه هو. لما نعدي ١٠٠ مستخدم نبقى نشوف توثيق جوجل.
    */
-  clientId: '',
+  clientId: '768842542411-jbmshsnsb94oidv32ivgelvkbj62ttpb.apps.googleusercontent.com',
   /** اسم النظام + اسم المحل، بيتحدد لكل عميل وقت التركيب */
   tenantFolder: '',
   /** تشفير النسخة على درايف — مقفول بقرار أحمد، ورا flag عشان نفعله بعدين لو حب */
@@ -116,6 +116,11 @@ export class DriveClient {
     });
   }
 
+  /** شاشة موافقة جوجل (مرة واحدة) — بترجع توكن صالح */
+  async requestConsent(): Promise<string> {
+    return this.accessToken(true);
+  }
+
   private async call(path: string, init: RequestInit = {}, interactive = false): Promise<Response> {
     const token = await this.accessToken(interactive);
     const headers = new Headers(init.headers ?? {});
@@ -187,6 +192,30 @@ export class DriveClient {
       body: text,
     });
     if (!res.ok) throw new Error(`update ${res.status}`);
+  }
+
+  /** صاحب الحساب المربوط (الاسم والإيميل) */
+  async about(): Promise<{ email: string; name: string }> {
+    const res = await this.call(`${API}/about?fields=user(displayName,emailAddress)`);
+    if (!res.ok) throw new Error(`about ${res.status}`);
+    const body = (await res.json()) as { user?: { displayName?: string; emailAddress?: string } };
+    return { email: body.user?.emailAddress ?? '', name: body.user?.displayName ?? '' };
+  }
+
+  /** آخر النسخ في فولدر النسخ، الأحدث الأول */
+  async listBackups(folderId: string, limit = 20): Promise<DriveFile[]> {
+    const files = await this.list(`'${folderId}' in parents and trashed=false and mimeType='application/json'`);
+    return files.sort((a, b) => (b.name > a.name ? 1 : -1)).slice(0, limit);
+  }
+
+  async deleteFile(fileId: string): Promise<void> {
+    const res = await this.call(`${API}/files/${fileId}`, { method: 'DELETE' });
+    if (!res.ok && res.status !== 404) throw new Error(`delete ${res.status}`);
+  }
+
+  /** لينك الفولدر اللي بيفتح في درايف العميل */
+  folderUrl(folderId: string): string {
+    return `https://drive.google.com/drive/folders/${folderId}`;
   }
 
   async download(fileId: string): Promise<string> {

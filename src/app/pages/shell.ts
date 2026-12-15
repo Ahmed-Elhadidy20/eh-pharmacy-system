@@ -3,6 +3,7 @@ import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/rou
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
 import { DeviceBackup } from '../core/device-backup';
+import { Toast } from '../core/toast';
 import { Role } from '../core/models';
 import { roleLabel } from '../core/util';
 import { Icon } from '../shared/icon';
@@ -48,6 +49,12 @@ interface NavItem { path: string; label: string; icon: string; roles: Role[]; ba
             <div class="title">{{ title() }}</div>
             <div class="sub">{{ today }}</div>
           </div>
+          @if (pendingCount() > 0) {
+            <button class="sync-chip" (click)="showPending()" [title]="pendingTitle()">
+              <app-icon name="upload" [size]="15" />
+              <span class="num">{{ pendingCount() }}</span>
+            </button>
+          }
           @if (auth.can('sell')) {
             <a class="btn sm" routerLink="/pos"><app-icon name="cart" [size]="16" /> بيع سريع</a>
           }
@@ -62,12 +69,6 @@ interface NavItem { path: string; label: string; icon: string; roles: Role[]; ba
         </header>
 
         <main class="content">
-          @if (!online()) {
-            <div class="alert-warn" style="margin-bottom:12px;background:#fef3c7;border:1px solid #fde68a;color:#92400e;border-radius:12px;padding:10px 12px">
-              <b>مفيش نت دلوقتي.</b> البيع شغال على الجهاز، وأرقام الفواتير الجديدة بتبدأ بـ <bdi>OFF</bdi>.
-              <div class="tiny" style="margin-top:4px">لما النت يرجع كل حاجة بتترفع لوحدها من غير ما تعمل حاجة. متقفلش التاب قبل كده.</div>
-            </div>
-          }
           @if (db.syncError()) {
             <div class="alert-err" style="margin-bottom:12px">
               <b>مشكلة في الحفظ على السيرفر:</b> {{ db.syncError() }}
@@ -96,6 +97,7 @@ export class Shell {
   private db = inject(Db);
   private router = inject(Router);
   private deviceBackup = inject(DeviceBackup);
+  private toast = inject(Toast);
 
   user = this.auth.user;
   roleLabel = roleLabel;
@@ -147,11 +149,16 @@ export class Shell {
     return list;
   });
 
-  online = signal(typeof navigator === 'undefined' ? true : navigator.onLine);
+  /** فواتير اتسجلت على الجهاز ولسه ما وصلتش السيرفر — عدّاد هادي في الهيدر بس */
+  pendingCount = computed(() => this.db.pendingOffline().length);
+  pendingTitle = computed(() => `${this.pendingCount()} فاتورة مستنية الرفع`);
+
+  showPending() {
+    const n = this.pendingCount();
+    this.toast.show(n === 1 ? 'فاتورة واحدة لسه بتترفع — هتتسجل لوحدها' : `${n} فواتير لسه بتترفع — هتتسجل لوحدها`);
+  }
 
   constructor() {
-    window.addEventListener('online', () => this.online.set(true));
-    window.addEventListener('offline', () => this.online.set(false));
     this.router.events.subscribe(() => this.syncTitle());
     this.syncTitle();
     // النسخ على جهاز العميل (بيشتغل والنظام مفتوح — المتصفح مش بيسمح بيه والتطبيق مقفول)

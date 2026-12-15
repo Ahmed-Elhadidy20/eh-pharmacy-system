@@ -1,0 +1,19 @@
+{
+  "name": "نظام إدارة الصيدلية — EH Pharmacy",
+  "short_name": "الصيدلية",
+  "description": "نظام إدارة صيدلية: كاشير، مخزون وتشغيلات، آجل وعملاء، ورديات، تقارير — وبيشتغل حتى لو النت قطع.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f7f8",
+  "theme_color": "#0f766e",
+  "categories": ["business", "productivity", "medical"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

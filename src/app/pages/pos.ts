@@ -320,8 +320,10 @@ import { LEASE_STALE_MS } from '../core/terminal-lease';
           @if (leaseBlocked()) {
             <div class="notice" role="alert" style="border-color:#fecaca;background:#fef2f2;color:#991b1b">{{ leaseBlocked() }}</div>
           }
-          <button class="btn block" style="margin-top:10px;padding:13px" [disabled]="!cart().length || !auth.can('sell') || saving() || !!leaseBlocked() || (needsPrescription() && !auth.can('purchases'))" (click)="checkout()">
-            @if (saving()) { <span class="spin"></span> } @else {
+                    <button class="btn block" style="margin-top:10px;padding:13px" [class.lease-off]="!!leaseBlocked()" [disabled]="!cart().length || !auth.can('sell') || saving() || !!leaseBlocked() || (needsPrescription() && !auth.can('purchases'))" (click)="checkout()">
+            @if (saving()) { <span class="spin"></span> } @else if (leaseBlocked()) {
+              <app-icon name="shield" [size]="18" /> البيع مقفول على الجهاز ده
+            } @else {
               <app-icon name="check" [size]="18" /> إتمام البيع — {{ money(total()) }}
             }
           </button>
@@ -427,6 +429,7 @@ import { LEASE_STALE_MS } from '../core/terminal-lease';
     .bc-box{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:10px}
     .bc-box svg{display:block;width:100%;height:96px}
     .bc-num{text-align:center;font-size:13px;letter-spacing:2px;margin-top:6px;color:#0f172a}
+    .btn.lease-off{background:#e5e7eb;color:#94a3b8;border-color:#d1d5db;box-shadow:none;cursor:not-allowed}
     .cam-btn{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;flex:0 0 auto;border:none;border-radius:9px;background:#0f766e;color:#fff;cursor:pointer}
     .cam-btn:disabled{opacity:.5}
     .cam-overlay{position:fixed;inset:0;z-index:80;background:rgba(8,20,20,.72);display:flex;align-items:center;justify-content:center;padding:12px}

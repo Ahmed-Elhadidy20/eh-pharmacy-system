@@ -322,10 +322,12 @@ const BLANK: Item = {
                 <label>سعر البيع (ج.م) *</label>
                 <input type="number" min="0" step="0.5" [(ngModel)]="form.sellPrice">
               </div>
-              <div class="field">
-                <label>سعر الشراء (ج.م)</label>
-                <input type="number" min="0" step="0.5" [(ngModel)]="form.buyPrice">
-              </div>
+              @if (auth.can('profit')) {
+                <div class="field">
+                  <label>سعر الشراء (ج.م)</label>
+                  <input type="number" min="0" step="0.5" [(ngModel)]="form.buyPrice">
+                </div>
+              }
               <label class="row small" style="gap:8px;align-self:end">
                 <input type="checkbox" style="width:auto" [(ngModel)]="form.favorite"> إضافة للمفضلة في الكاشير
               </label>
@@ -347,12 +349,14 @@ const BLANK: Item = {
                     <div class="field"><label>رقم التشغيلة</label><input [(ngModel)]="openBatchNo" placeholder="مثال: B12345"></div>
                     <div class="field"><label>تاريخ الانتهاء</label><input type="date" [(ngModel)]="openExpiry"></div>
                     <div class="field"><label>الكمية</label><input class="num" type="number" min="0" [(ngModel)]="openQty" placeholder="0"></div>
-                    <div class="field"><label>سعر الشراء (ج.م)</label><input class="num" type="number" min="0" [(ngModel)]="openBuy" placeholder="0"></div>
+                    @if (auth.can('profit')) {
+                      <div class="field"><label>سعر الشراء (ج.م)</label><input class="num" type="number" min="0" [(ngModel)]="openBuy" placeholder="0"></div>
+                    }
                   </div>
                 </div>
               }
             </div>
-            @if (form.sellPrice && form.buyPrice) {
+            @if (auth.can('profit') && form.sellPrice && form.buyPrice) {
               <div class="tiny muted" style="margin-top:10px">
                 هامش الربح: {{ moneyShort(form.sellPrice - form.buyPrice) }}
                 ({{ ((form.sellPrice - form.buyPrice) / form.sellPrice * 100).toFixed(0) }}%)
@@ -672,9 +676,10 @@ export class ItemsPage {
   }
 
   exportCsv() {
+    const canSeeCost = this.auth.can('profit');
     const rows: (string | number)[][] = [
-      ['الصنف', 'المادة الفعالة', 'الباركود', 'التصنيف', 'الوحدة', 'سعر البيع', 'سعر الشراء', 'المخزون', 'الحد الأدنى'],
-      ...this.list().map(i => [i.tradeName, i.scientificName, i.barcode, i.category, i.unit, i.sellPrice, i.buyPrice, this.stock(i.id), i.minStock]),
+      ['الصنف', 'المادة الفعالة', 'الباركود', 'التصنيف', 'الوحدة', 'سعر البيع', ...(canSeeCost ? ['سعر الشراء'] : []), 'المخزون', 'الحد الأدنى'],
+      ...this.list().map(i => [i.tradeName, i.scientificName, i.barcode, i.category, i.unit, i.sellPrice, ...(canSeeCost ? [i.buyPrice ?? 'غير معروف'] : []), this.stock(i.id), i.minStock]),
     ];
     downloadCsv('الاصناف.csv', rows);
   }

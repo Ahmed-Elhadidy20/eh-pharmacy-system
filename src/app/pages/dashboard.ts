@@ -36,8 +36,8 @@ import { Icon } from '../shared/icon';
               <span class="label">أرباح اليوم (تقديرية)</span>
               <span class="ico" style="background:#dcfce7;color:#15803d"><app-icon name="chart" [size]="19" /></span>
             </div>
-            <div class="value num" style="color:#15803d">{{ ready() ? moneyShort(todayProfit()) : '—' }}</div>
-            <div class="foot">هامش {{ margin() }}% من المبيعات</div>
+            <div class="value num" style="color:#15803d">{{ ready() && todayProfit() !== null ? moneyShort(todayProfit()) : '—' }}</div>
+            <div class="foot">{{ margin() === null ? 'فيه فواتير تكلفة أصنافها مش معروفة' : 'هامش ' + margin() + '% من المبيعات' }}</div>
           </div>
         }
 
@@ -191,8 +191,8 @@ export class DashboardPage {
   todayTotal = computed(() => this.todaySales().reduce((a, s) => a + s.total, 0));
   todayCount = computed(() => this.todaySales().length);
   todayAvg = computed(() => this.todayCount() ? this.todayTotal() / this.todayCount() : 0);
-  todayProfit = computed(() => this.todaySales().reduce((a, s) => a + this.db.profitOf(s), 0));
-  margin = computed(() => this.todayTotal() ? Math.round((this.todayProfit() / this.todayTotal()) * 100) : 0);
+  todayProfit = computed(() => this.db.profitFor(this.todaySales()));
+  margin = computed(() => { const p = this.todayProfit(); return p === null ? null : this.todayTotal() ? Math.round((p / this.todayTotal()) * 100) : 0; });
 
   weekSales = computed(() => this.db.salesBetween(this.dayFrom(-6), this.dayTo(0)));
   weekTotal = computed(() => this.weekSales().reduce((a, s) => a + s.total, 0));

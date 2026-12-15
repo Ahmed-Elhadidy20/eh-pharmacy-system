@@ -10,6 +10,8 @@ import {
 import { daysUntil, paymentLabel, round2, todayISO, uid, ymd, addDays } from './util';
 import { ImportRow } from './item-import';
 import { LocalEngine } from './local-engine';
+import { invoiceCost, splitInvoiceCosts, splitStockCost, type PrivateInvoiceCosts } from './private-costs';
+import { PrivateCostStore } from './private-cost-store';
 
 /** اسم كل مجموعة في Firestore مقابل الحقل اللي في الحالة */
 const COLLECTIONS = {
@@ -158,6 +160,44 @@ export class Db {
 
   /** مين مسموح له يقرأ المشتريات (أسعار الشراء) وقائمة المستخدمين — نفس قواعد Firestore */
   canReadPurchases = false;
+  canReadCost = false;
+  private readonly batchCosts = signal<ReadonlyMap<string, number>>(new Map());
+  private readonly itemCosts = signal<ReadonlyMap<string, number>>(new Map());
+  private readonly oldInvoiceCosts = signal<ReadonlyMap<string, PrivateInvoiceCosts>>(new Map());
+  private get separateCosts(): boolean { return !this.demo && !this.localEngine; }
+
+  clearPrivateCosts(): void {
+    this.batchCosts.set(new Map());
+    this.itemCosts.set(new Map());
+    this.oldInvoiceCosts.set(new Map());
+  }
+
+  private async loadPrivateCosts(sales: readonly Sale[], stock = true): Promise<void> {
+    const storeId = this.storeId;
+    const uid = fbAuth.currentUser?.uid;
+    if (!this.separateCosts || !this.canReadCost || !uid) return;
+    const api = new PrivateCostStore(fbDb, storeId);
+    const ids = sales.filter(s => !this.oldInvoiceCosts().has(s.id)).map(s => s.id);
+    try {
+      const [inventory, archives] = await Promise.all([stock ? api.readStockCosts() : null, api.readHistoricalInvoices(ids)]);
+      if (this.storeId !== storeId || fbAuth.currentUser?.uid !== uid || !this.canReadCost) return;
+      if (inventory) {
+        this.batchCosts.set(inventory.batches);
+        this.itemCosts.set(inventory.items);
+      }
+      this.oldInvoiceCosts.update(prev => new Map([...prev, ...archives]));
+    } catch { /* Cost reporting stays unknown without a verified private read. */ }
+  }
+
+  private stockWithCosts<T extends { id: string; buyPrice: number }>(records: T[], key: 'items' | 'batches'): T[] {
+    if (!this.separateCosts) return records;
+    const prices = this.canReadCost ? (key === 'items' ? this.itemCosts() : this.batchCosts()) : new Map<string, number>();
+    return records.map(row => {
+      const { buyPrice, ...data } = row;
+      const cost = prices.get(row.id);
+      return { ...data, ...(cost === undefined ? {} : { buyPrice:cost }) } as T;
+    });
+  }
   canReadUsers = false;
   canReadAudit = false;
 
@@ -235,6 +275,7 @@ export class Db {
     const entries = Object.entries(COLLECTIONS) as Array<[ArrayKey, string]>;
     const allowed = (key: ArrayKey) =>
       key === 'purchases' ? this.canReadPurchases
+        : ['supplierPayments','supplierReturns','stocktakes'].includes(key) ? this.canReadCost
         : key === 'users' ? this.canReadUsers
           : key === 'audit' ? this.canReadAudit
             : true;
@@ -264,11 +305,13 @@ export class Db {
       | null;
 
     const fallback = buildSeed();
+    this.clearPrivateCosts();
+    await this.loadPrivateCosts((next.sales ?? []) as Sale[]);
     const st: DbState = {
       version: sData?.version ?? SEED_VERSION,
       seededAt: sData?.seededAt ?? new Date().toISOString(),
-      items: (next.items ?? []) as Item[],
-      batches: (next.batches ?? []) as Batch[],
+      items: this.stockWithCosts((next.items ?? []) as Item[], 'items'),
+      batches: this.stockWithCosts((next.batches ?? []) as Batch[], 'batches'),
       sales: (next.sales ?? []) as Sale[],
       returns: (next.returns ?? []) as ReturnDoc[],
       purchases: (next.purchases ?? []) as Purchase[],
@@ -317,6 +360,7 @@ export class Db {
       if (col === COLLECTIONS.users && !this.canReadUsers) continue;
       if (col === COLLECTIONS.purchases && !this.canReadPurchases) continue;
       if (col === COLLECTIONS.audit && !this.canReadAudit) continue;
+      if (['supplierPayments','supplierReturns','stocktakes'].includes(col) && !this.canReadCost) continue;
       const win = WINDOWED[col];
       const colRef = key === 'users'
         ? query(collection(fbDb, 'users'), where('storeId', '==', this.storeId))
@@ -328,11 +372,13 @@ export class Db {
       this.subs.push(onSnapshot(
         colRef,
         snap => {
-          const arr = snap.docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
+          let arr: Array<Record<string, unknown> & { id:string }> = snap.docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
+          if (key === 'items' || key === 'batches') arr = this.stockWithCosts(arr as Array<{ id:string; buyPrice:number }>, key);
+          if (key === 'sales') void this.loadPrivateCosts(arr as unknown as Sale[], false);
           // المجموعات الكبيرة: بنضيف/بنحدّث اللي في النافذة ونسيب الأقدم المحمّل زي ما هو
           const merged = win ? this.mergeById((this.state() as unknown as Record<string, Array<{ id: string }>>)[key] ?? [], arr) : arr;
           const m = new Map<string, string>();
-          for (const e of merged) m.set(e['id'] as string, JSON.stringify(this.clean(e)));
+          for (const e of merged) m.set(e['id'] as string, JSON.stringify(this.sharedSnapshotRow(e, key)));
           this.written[col] = m;
           this.state.set({ ...this.state(), [key]: merged } as DbState);
           // الفواتير الأوفلاين اللي وصلت السيرفر خلاص: نشيلها من العدّاد
@@ -343,6 +389,28 @@ export class Db {
         },
         () => { /* مفيش صلاحية قراءة لهذه المجموعة */ },
       ));
+    }
+    if (this.canReadCost) {
+      const storeId = this.storeId;
+      const actor = fbAuth.currentUser?.uid;
+      this.subs.push(onSnapshot(query(this.storeCol('privateCosts'), where('source', 'in', ['items', 'batches'])), snapshot => {
+        if (!this.canReadCost || this.storeId !== storeId || fbAuth.currentUser?.uid !== actor) return;
+        const items = new Map<string, number>();
+        const batches = new Map<string, number>();
+        const written = new Map<string, string>();
+        for (const d of snapshot.docs) {
+          const { buyPrice, id, source } = d.data();
+          if (typeof id !== 'string' || typeof buyPrice !== 'number' || !Number.isFinite(buyPrice) || buyPrice < 0 ||
+              (source !== 'items' && source !== 'batches') || d.id !== `${source}:${id}`) continue;
+          (source === 'items' ? items : batches).set(id, buyPrice);
+          written.set(d.id, JSON.stringify({ source, id, buyPrice }));
+        }
+        this.written['privateCosts'] = written;
+        this.itemCosts.set(items);
+        this.batchCosts.set(batches);
+        const st = this.state();
+        this.state.set({ ...st, items:this.stockWithCosts(st.items,'items'), batches:this.stockWithCosts(st.batches,'batches') });
+      }, () => { this.clearPrivateCosts(); }));
     }
     if (this.canReadUsers) {
       this.subs.push(onSnapshot(
@@ -422,6 +490,7 @@ export class Db {
       : query(this.storeCol(col), orderBy(win.field, 'desc'), limit(WINDOW_SIZE));
     const snap = await getDocs(q);
     const docs = snap.docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
+    if (col === 'invoices') await this.loadPrivateCosts(docs as unknown as Sale[], false);
     if (!docs.length) return 0;
     const key = (Object.entries(COLLECTIONS).find(([, c]) => c === col)?.[0] ?? col) as ArrayKey;
     const current = (this.state() as unknown as Record<string, Array<{ id: string }>>)[key] ?? [];
@@ -433,7 +502,7 @@ export class Db {
     this.loadedFrom[col] = earliest;
     this.state.set({ ...this.state(), [key]: merged } as DbState);
     const m = new Map<string, string>();
-    for (const e of merged) m.set(e.id, JSON.stringify(this.clean(e as Record<string, unknown>)));
+    for (const e of merged) m.set(e.id, JSON.stringify(this.sharedSnapshotRow(e as Record<string, unknown>, key)));
     this.written[col] = m;
     return docs.length;
   }
@@ -447,13 +516,14 @@ export class Db {
     if (oldest && fromISO >= oldest) return;
     const snap = await getDocs(query(this.storeCol(col), where(win.field, '>=', fromISO)));
     const docs = snap.docs.map(d => ({ ...(d.data() as Record<string, unknown>), id: d.id }));
+    if (col === 'invoices') await this.loadPrivateCosts(docs as unknown as Sale[], false);
     const key = (Object.entries(COLLECTIONS).find(([, c]) => c === col)?.[0] ?? col) as ArrayKey;
     const current = (this.state() as unknown as Record<string, Array<{ id: string }>>)[key] ?? [];
     const merged = this.mergeById(current, docs as unknown as Array<{ id: string }>);
     if (!oldest || fromISO < oldest) this.loadedFrom[col] = fromISO;
     this.state.set({ ...this.state(), [key]: merged } as DbState);
     const m = new Map<string, string>();
-    for (const e of merged) m.set(e.id, JSON.stringify(this.clean(e as Record<string, unknown>)));
+    for (const e of merged) m.set(e.id, JSON.stringify(this.sharedSnapshotRow(e as Record<string, unknown>, key)));
     this.written[col] = m;
   }
 
@@ -473,16 +543,31 @@ export class Db {
     return rest;
   }
 
+  private sharedSnapshotRow(row: Record<string, unknown>, key: ArrayKey): Record<string, unknown> {
+    const clean = this.clean(row);
+    if (!this.separateCosts) return clean;
+    if (key === 'items' || key === 'batches') return splitStockCost(clean).shared;
+    if (key === 'sales') return { ...splitInvoiceCosts(clean as { lines: SaleLine[] }).shared, costSchema: 2 };
+    return clean;
+  }
+
   private snapshotMaps(st: DbState): Record<string, Map<string, string>> {
     const out: Record<string, Map<string, string>> = {};
-    for (const [key, col] of Object.entries(COLLECTIONS)) {
+    const privateStock = new Map<string, string>();
+    for (const [key, col] of Object.entries(COLLECTIONS) as Array<[ArrayKey, string]>) {
       const arr = ((st as unknown as Record<string, unknown[]>)[key] ?? []) as Array<Record<string, unknown>>;
       const m = new Map<string, string>();
       for (const e of arr) {
-        if (e && typeof e['id'] === 'string' && e['id']) m.set(e['id'] as string, JSON.stringify(this.clean(e)));
+        if (!e || typeof e['id'] !== 'string' || !e['id']) continue;
+        m.set(e['id'], JSON.stringify(this.sharedSnapshotRow(e, key)));
+        if (this.separateCosts && this.canReadCost && (key === 'items' || key === 'batches') && typeof e['buyPrice'] === 'number') {
+          const { cost } = splitStockCost(e);
+          privateStock.set(`${key}:${e['id']}`, JSON.stringify({ source:key, id:e['id'], buyPrice:cost }));
+        }
       }
       out[col] = m;
     }
+    if (this.separateCosts && this.canReadCost) out['privateCosts'] = privateStock;
     return out;
   }
 
@@ -511,7 +596,7 @@ export class Db {
       if (!force) {
         // الفواتير والسجل عمرهم ما بيتحذفوا من التطبيق (إلغاء/عكس بالحركة) —
         // وكمان هم محمّلين بنافذة، فمينفعش نعتبر اللي بره النافذة محذوف
-        if (!WINDOWED[col]) {
+        if (!WINDOWED[col] && col !== 'privateCosts') {
           for (const id of prev.keys()) {
             if (!map.has(id)) ops.push({ path: `${col}/${id}` });
           }
@@ -537,8 +622,19 @@ export class Db {
       this.localEngine.write(ops, (m) => this.syncError.set(m));
       return;
     }
-    const chunks: Array<typeof ops> = [];
-    for (let i = 0; i < ops.length; i += 400) chunks.push(ops.slice(i, i + 400));
+    const groups = new Map<string, typeof ops>();
+    for (const op of ops) {
+      const counterpart = /^privateCosts\/(items|batches):(.+)$/.exec(op.path);
+      const key = counterpart ? `${counterpart[1]}/${counterpart[2]}` : op.path;
+      const group = groups.get(key) ?? [];
+      group.push(op);
+      groups.set(key, group);
+    }
+    const chunks: Array<typeof ops> = [[]];
+    for (const group of groups.values()) {
+      if (chunks.at(-1)!.length + group.length > 400) chunks.push([]);
+      chunks.at(-1)!.push(...group);
+    }
     void (async () => {
       try {
         for (const chunk of chunks) {
@@ -661,22 +757,37 @@ export class Db {
     });
   }
 
-  profitOf(sale: Sale): number {
-    const cost = sale.lines.reduce((a, l) => a + l.qty * l.cost, 0);
-    return sale.total - cost;
+  profitOf(sale: Sale): number | null {
+    const cost = this.separateCosts
+      ? this.canReadCost ? invoiceCost(sale.lines, this.oldInvoiceCosts().get(sale.id), this.batchCosts()) : null
+      : sale.lines.reduce((a, l) => a + l.qty * l.cost, 0);
+    return cost === null ? null : sale.total - cost;
   }
 
-  topItems(sales: Sale[], limit = 8): Array<{ itemId: string; name: string; qty: number; revenue: number; profit: number }> {
-    const map = new Map<string, { itemId: string; name: string; qty: number; revenue: number; profit: number }>();
-    for (const s of sales) {
-      for (const l of s.lines) {
-        const cur = map.get(l.itemId) ?? { itemId: l.itemId, name: l.name, qty: 0, revenue: 0, profit: 0 };
-        cur.qty += l.qty;
-        const net = l.netTotal ?? l.qty * l.price;
+  profitFor(sales: readonly Sale[]): number | null {
+    let result = 0;
+    for (const sale of sales) {
+      const profit = this.profitOf(sale);
+      if (profit === null) return null;
+      result += profit;
+    }
+    return result;
+  }
+
+  topItems(sales: Sale[], limit = 8): Array<{ itemId: string; name: string; qty: number; revenue: number; profit: number | null }> {
+    const map = new Map<string, { itemId:string; name:string; qty:number; revenue:number; profit:number | null }>();
+    for (const sale of sales) {
+      sale.lines.forEach((line, index) => {
+        const cur = map.get(line.itemId) ?? { itemId:line.itemId, name:line.name, qty:0, revenue:0, profit:0 };
+        const net = line.netTotal ?? line.qty * line.price;
+        cur.qty += line.qty;
         cur.revenue += net;
-        cur.profit += net - l.qty * l.cost;
-        map.set(l.itemId, cur);
-      }
+        const archive = this.oldInvoiceCosts().get(sale.id);
+        const cost = !this.separateCosts ? line.qty * line.cost : !this.canReadCost ? null : invoiceCost([line], archive
+          ? { invoiceId:sale.id, unitCosts:[archive.unitCosts[index] ?? null] } : undefined, this.batchCosts());
+        cur.profit = cur.profit === null || cost === null ? null : cur.profit + net - cost;
+        map.set(line.itemId, cur);
+      });
     }
     return [...map.values()].sort((a, b) => b.qty - a.qty).slice(0, limit);
   }
@@ -1026,7 +1137,7 @@ export class Db {
         const take = Math.min(left, b.qty);
         b.qty = round2(b.qty - take);
         left = round2(left - take);
-        cost += take * b.buyPrice;
+        if (!this.separateCosts) cost += take * b.buyPrice;
         allocs.push({ batchId: b.id, qty: take });
       }
       lines.push({
@@ -1081,7 +1192,7 @@ export class Db {
           const live = batchSnaps[i].data();
           const prior = priorBatches.get(batch.id);
           if (!live || !prior || live['qty'] !== prior.qty || live['expiry'] !== prior.expiry ||
-            live['buyPrice'] !== prior.buyPrice || live['itemId'] !== prior.itemId || daysUntil(prior.expiry) < 0) {
+            (!this.separateCosts && live['buyPrice'] !== prior.buyPrice) || live['itemId'] !== prior.itemId || daysUntil(prior.expiry) < 0) {
             throw new Error('رصيد المخزون اتغير. راجع السلة وحاول تاني.');
           }
         });
@@ -1127,7 +1238,7 @@ export class Db {
         )].map(entry => ({ ...entry, id: saleId + '-approval', at: discountApproval.at, invoiceId: saleId, cashierId: input.userId })) : [];
         tx.update(settingsRef, { invoiceSeq: seq + 1 });
         for (const { batch, ref } of changedBatches) tx.update(ref, { qty: batch.qty });
-        tx.set(saleRef, JSON.parse(JSON.stringify(sale)));
+        tx.set(saleRef, JSON.parse(JSON.stringify(this.separateCosts ? { ...splitInvoiceCosts(sale).shared, costSchema:2 } : sale)));
         if (controlled.length && rx) {
           const ids = new Set(controlled.map(line => line.itemId));
           const record: DispensingRecord = {
@@ -1191,7 +1302,7 @@ export class Db {
         const path = doc(fbDb, 'stores', storeId);
         const b = writeBatch(fbDb);
         for (const { batch } of changed) b.update(doc(path, 'batches', batch.id), { qty: batch.qty });
-        b.set(doc(path, 'invoices', saleId), JSON.parse(JSON.stringify(sale)));
+        b.set(doc(path, 'invoices', saleId), JSON.parse(JSON.stringify(this.separateCosts ? { ...splitInvoiceCosts(sale).shared, costSchema:2 } : sale)));
         b.set(doc(path, 'audit', aud.id), JSON.parse(JSON.stringify(aud)));
         await b.commit();
         this.markPending(saleId);
@@ -1738,7 +1849,7 @@ export class Db {
     for (const l of input.lines) {
       if (l.qty <= 0) throw new Error('الكمية يجب أن تكون أكبر من صفر');
       if (!l.expiry) throw new Error('تاريخ الانتهاء مطلوب');
-      const existing = batches.find(b => b.itemId === l.itemId && b.batchNo === l.batchNo && b.expiry === l.expiry);
+      const existing = !this.separateCosts ? batches.find(b => b.itemId === l.itemId && b.batchNo === l.batchNo && b.expiry === l.expiry) : undefined;
       if (existing) {
         existing.qty += l.qty;
         existing.buyPrice = l.buyPrice;

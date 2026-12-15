@@ -48,8 +48,8 @@ import { Icon } from '../shared/icon';
         @if (auth.can('profit')) {
           <div class="card kpi">
             <div class="row between"><span class="label">الأرباح التقديرية</span><span class="ico" style="background:#dcfce7;color:#15803d"><app-icon name="chart" [size]="18" /></span></div>
-            <div class="value num" style="color:#15803d">{{ moneyShort(profit()) }}</div>
-            <div class="foot">هامش {{ margin() }}%</div>
+            <div class="value num" style="color:#15803d">{{ profit() === null ? '—' : moneyShort(profit()) }}</div>
+            <div class="foot">{{ margin() === null ? 'فيه فواتير تكلفة أصنافها مش معروفة' : 'هامش ' + margin() + '%' }}</div>
           </div>
         }
         <div class="card kpi">
@@ -132,7 +132,7 @@ import { Icon } from '../shared/icon';
                   <td style="font-weight:600">{{ t.name }}</td>
                   <td class="num">{{ t.qty }}</td>
                   <td class="num">{{ money(t.revenue) }}</td>
-                  @if (auth.can('profit')) { <td class="num" style="color:#15803d;font-weight:700">{{ money(t.profit) }}</td> }
+                  @if (auth.can('profit')) { <td class="num" style="color:#15803d;font-weight:700">{{ t.profit === null ? '—' : money(t.profit) }}</td> }
                 </tr>
               } @empty {
                 <tr><td colspan="5"><div class="empty">مفيش مبيعات في الفترة دي</div></td></tr>
@@ -232,8 +232,8 @@ export class ReportsPage {
   total = computed(() => this.sales().reduce((a, s) => a + s.total, 0));
   count = computed(() => this.sales().length);
   avg = computed(() => this.count() ? this.total() / this.count() : 0);
-  profit = computed(() => this.sales().reduce((a, s) => a + this.db.profitOf(s), 0));
-  margin = computed(() => this.total() ? Math.round((this.profit() / this.total()) * 100) : 0);
+  profit = computed(() => this.db.profitFor(this.sales()));
+  margin = computed(() => { const p = this.profit(); return p === null ? null : this.total() ? Math.round((p / this.total()) * 100) : 0; });
   units = computed(() => this.sales().reduce((a, s) => a + s.lines.reduce((x, l) => x + l.qty, 0), 0));
 
   private returnsInRange() {
@@ -294,17 +294,19 @@ export class ReportsPage {
   }
 
   exportCsv() {
+    const showCost = this.auth.can('profit');
+    const profit = this.profit();
     const rows: (string | number)[][] = [
       ['تقرير مبيعات', this.range().from, 'إلى', this.range().to],
       [],
       ['الإجمالي', this.total()],
       ['عدد الفواتير', this.count()],
       ['متوسط الفاتورة', Math.round(this.avg() * 100) / 100],
-      ['الأرباح التقديرية', Math.round(this.profit() * 100) / 100],
+      ...(showCost ? [['الأرباح التقديرية', profit === null ? 'غير معروف' : Math.round(profit * 100) / 100]] : []),
       ['المرتجعات', this.returnsTotal()],
       [],
-      ['الصنف', 'الكمية المباعة', 'الإيراد', 'الربح'],
-      ...this.top().map(t => [t.name, t.qty, Math.round(t.revenue * 100) / 100, Math.round(t.profit * 100) / 100]),
+      ['الصنف', 'الكمية المباعة', 'الإيراد', ...(showCost ? ['الربح'] : [])],
+      ...this.top().map(t => [t.name, t.qty, Math.round(t.revenue * 100) / 100, ...(showCost ? [t.profit === null ? 'غير معروف' : Math.round(t.profit * 100) / 100] : [])]),
     ];
     downloadCsv('تقرير-المبيعات.csv', rows);
   }

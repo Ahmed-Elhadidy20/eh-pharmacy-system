@@ -37,7 +37,7 @@ export async function rehearseCostMigration(
       }
       tx.set(costRef, { ...fresh.archive, archive: fresh.archive });
       if ('remove' in fresh.publicPatch) tx.update(publicRef, { buyPrice: deleteField() });
-      else tx.update(publicRef, { lines: fresh.publicPatch.lines });
+      else tx.update(publicRef, { lines: fresh.publicPatch.lines, costSchema:2 });
       return true;
     });
     if (applied) migrated++;

@@ -22,7 +22,7 @@ try {
    [`${s}/settings/main`]:{settings:{discountLimitPercent:10},invoiceSeq:1},
    [`${s}/settings/backup-part`]:{kind:'backupPart',data:'synthetic'},
    [`${s}/purchases/p`]:{total:15},[`${s}/audit/a`]:{action:'item.price'},[`${s}/unlisted/u`]:{a:1},
-   [`${s}/items/i`]:{id:'i',sellPrice:15},[`${s}/items/legacy`]:{id:'legacy',sellPrice:15,buyPrice:7},[`${s}/batches/sellable`]:{id:'sellable',itemId:'i',qty:5},
+   [`${s}/items/i`]:{id:'i',sellPrice:15},[`${s}/items/legacy`]:{id:'legacy',sellPrice:15,buyPrice:7},[`${s}/invoices/old`]:{lines:[{qty:2,cost:7,price:15}]},[`${s}/batches/sellable`]:{id:'sellable',itemId:'i',qty:5},
    [`${s}/privateCosts/i`]:{buyPrice:10},[`${s}/stocktakes/st`]:{cost:4},
   }; for (const [key,v] of Object.entries(seed)) await setDoc(doc(db,key),v);
  });
@@ -52,17 +52,21 @@ try {
  await no(setDoc(ref(ca,'audit/receive-cost'),{action:'stock.receive',userId:'cashier',amount:4}));
  await no(updateDoc(ref(ca,'batches/sellable'),{qty:6}));
  const receive=writeBatch(ca);receive.set(ref(ca,'batches/received'),stock);receive.set(ref(ca,'audit/received'),{action:'stock.receive',userId:'cashier'});await yes(receive.commit());
- const sale={subtotal:20,discount:0,total:20,userId:'cashier',lines:[{itemId:'i',qty:1,price:20}]};
+ const sale={costSchema:2,subtotal:20,discount:0,total:20,userId:'cashier',lines:[{itemId:'i',qty:1,price:20}]};
  const sell=writeBatch(ca);sell.update(ref(ca,'batches/sellable'),{qty:4});sell.update(ref(ca,'settings/main'),{invoiceSeq:2});sell.set(ref(ca,'invoices/sale'),sale);sell.set(ref(ca,'audit/sale'),{action:'sale',userId:'cashier',amount:20});await yes(sell.commit());
  await no(setDoc(ref(ro,'invoices/noSale'),{...sale,userId:'receive'}));
+ const {costSchema, ...staleSale}=sale; await no(setDoc(ref(ca,'invoices/staleClient'),staleSale));
  await yes(setDoc(ref(ro,'batches/receiveOnly'),{...stock,id:'receiveOnly'}));
  const snapshot=await getDoc(ref(ad,'batches/sellable'));assert.equal(snapshot.data().qty,4);
- const plan=planCostMigration({ items:[{id:'legacy',sellPrice:15,buyPrice:7}], batches:[], invoices:[] });
+ const plan=planCostMigration({ items:[{id:'legacy',sellPrice:15,buyPrice:7}], batches:[], invoices:[{id:'old',lines:[{qty:2,cost:7,price:15}]}] });
  await assert.rejects(()=>rehearseCostMigration(ad,'example.invalid','store-a',plan));
- assert.deepEqual(await rehearseCostMigration(ad,'127.0.0.1','store-a',plan),{migrated:1,alreadyClean:0});
- assert.deepEqual(await rehearseCostMigration(ad,'127.0.0.1','store-a',plan),{migrated:0,alreadyClean:1});
+ assert.deepEqual(await rehearseCostMigration(ad,'127.0.0.1','store-a',plan),{migrated:2,alreadyClean:0});
+ assert.deepEqual(await rehearseCostMigration(ad,'127.0.0.1','store-a',plan),{migrated:0,alreadyClean:2});
  const migrated=await getDoc(ref(ca,'items/legacy')); assert.equal(migrated.data().buyPrice,undefined);assert.equal(migrated.data().sellPrice,15);
  const archive=await getDoc(ref(ad,'privateCosts/items:legacy'));assert.equal(archive.data().buyPrice,7);
  await no(getDoc(ref(ca,'privateCosts/items:legacy')));
+ await no(getDoc(ref(ca,'privateCosts/invoices:old')));
+ const after=await getDoc(ref(ca,'invoices/old')); assert.deepEqual(after.data().lines,[{qty:2,price:15}]);
+ const oldCost=await getDoc(ref(ad,'privateCosts/invoices:old')); assert.deepEqual(oldCost.data().unitCosts,[7]);
  console.log(`PASS ${checks}: admin, cashier sell/receive, receive-only, revoked viewer, cross-store, private costs and backups, prohibited writes.`);
 } finally {await env.cleanup()}

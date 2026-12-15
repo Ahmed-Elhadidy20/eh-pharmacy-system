@@ -121,7 +121,8 @@ export class Auth {
       ...(d.driveLinked !== undefined ? { driveLinked: d.driveLinked } : {}),
     });
     this.db.writable = role !== 'viewer';
-    this.db.canReadPurchases = role === 'admin' || role === 'pharmacist';
+    this.db.canReadPurchases = role === 'admin';
+    this.db.canReadCost = this.can('profit');
     this.db.canReadUsers = role === 'admin';
     this.db.canReadAudit = role === 'admin' || role === 'pharmacist';
     await this.db.loadAll();
@@ -158,6 +159,8 @@ export class Auth {
     }
     try { await signOut(fbAuth); } catch { /* ignore */ }
     this.db.unlisten();
+    this.db.clearPrivateCosts();
+    this.db.canReadCost = false;
     this.session.set(null);
     this.db.writable = false;
   }

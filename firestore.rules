@@ -104,14 +104,14 @@ service cloud.firestore {
 
       match /invoices/{id} {
         allow read: if inStore(storeId);
-        allow create: if canSellIn(storeId) && validInvoiceMoney(request.resource.data) && (
+        allow create: if canSellIn(storeId) && request.resource.data.costSchema == 2 && validInvoiceMoney(request.resource.data) && (
           (!requiresDiscountApproval(request.resource.data)
             && !('discountApproval' in request.resource.data)
             && (request.resource.data.userId == request.auth.uid || isAdminIn(storeId))) ||
           (isAdminIn(storeId) && 'discountApproval' in request.resource.data && validApproval(id, request.resource.data))
         );
-        allow update: if isAdminIn(storeId) ||
-          (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedTotal']));
+        allow update: if (isAdminIn(storeId) && request.resource.data.costSchema == 2) ||
+          (hasPerm(storeId, 'returns') && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedTotal']));
         allow delete: if isAdminIn(storeId);
       }
       match /returns/{id} {
@@ -166,7 +166,7 @@ service cloud.firestore {
         function validAuditEntry(id, entry) {
           return entry.action == 'stock.receive'
             ? canReceiveIn(storeId) && entry.userId == request.auth.uid && !('amount' in entry)
-            : entry.action == 'sale'
+            : entry.action in ['sale', 'sale.offline']
               ? canSellIn(storeId) && entry.userId == request.auth.uid
               : entry.action == 'sale.discount.approve'
                 ? isAdminIn(storeId) && entry.userId == request.auth.uid

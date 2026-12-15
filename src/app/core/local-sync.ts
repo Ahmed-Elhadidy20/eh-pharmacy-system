@@ -141,6 +141,17 @@ export class LocalSync {
     return { ops, conflicts };
   }
 
+  /** فولدرات العميل (tenant/backups/journal/exports) — بترجع نفس الفولدرات المحفوظة */
+  async ensureFolders(): Promise<{ tenant: string; backups: string; journal: string; exports: string }> {
+    this.folders ??= await this.drive.tenantFolders();
+    return this.folders;
+  }
+
+  /** عميل درايف المستخدم (للربط والقوائم والاسترجاع) */
+  get client(): DriveClient {
+    return this.drive;
+  }
+
   /** نسخة احتياطية كاملة على درايف */
   async backupNow(snapshot: string): Promise<string> {
     if (!this.configured) throw new Error('درايف مش متظبط');

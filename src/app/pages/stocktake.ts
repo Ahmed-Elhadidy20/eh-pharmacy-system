@@ -5,11 +5,12 @@ import { Db } from '../core/store';
 import { Item, Stocktake } from '../core/models';
 import { fmtDate, money } from '../core/util';
 import { Icon } from '../shared/icon';
+import { Picker } from '../shared/picker';
 import { Toast } from '../core/toast';
 
 @Component({
   selector: 'app-stocktake',
-  imports: [FormsModule, Icon],
+  imports: [FormsModule, Icon, Picker],
   template: `
     <div class="stack">
       <div class="row between wrap">
@@ -35,10 +36,7 @@ import { Toast } from '../core/toast';
             </div>
             <div class="field" style="width:170px">
               <label class="tiny">التصنيف</label>
-              <select [(ngModel)]="category">
-                <option value="">كل التصنيفات</option>
-                @for (c of categories(); track c) { <option [value]="c">{{ c }}</option> }
-              </select>
+              <app-picker [options]="catOptions()" [value]="category" (valueChange)="category = $event" placeholder="التصنيف…" />
             </div>
           </div>
 
@@ -99,12 +97,7 @@ import { Toast } from '../core/toast';
           <div class="row wrap" style="gap:10px">
             <div class="field grow" style="min-width:240px">
               <label class="tiny">الصنف</label>
-              <select [(ngModel)]="woItem">
-                <option value="">اختر صنف</option>
-                @for (i of items(); track i.id) {
-                  <option [value]="i.id">{{ i.tradeName }} — متاح {{ stock(i.id) }} {{ unitOf(i) }}</option>
-                }
-              </select>
+              <app-picker [options]="itemOptions()" [value]="woItem" (valueChange)="woItem = $event" placeholder="اكتب اسم الصنف…" />
             </div>
             <div class="field" style="width:130px">
               <label class="tiny">الكمية</label>
@@ -112,12 +105,7 @@ import { Toast } from '../core/toast';
             </div>
             <div class="field" style="width:170px">
               <label class="tiny">السبب</label>
-              <select [(ngModel)]="woReason">
-                <option value="تالف">تالف</option>
-                <option value="منتهي الصلاحية">منتهي الصلاحية</option>
-                <option value="مرتجع للمورد">مرتجع للمورد</option>
-                <option value="فرق جرد">فرق جرد</option>
-              </select>
+              <app-picker [options]="reasonOptions" [value]="woReason" (valueChange)="woReason = $event" placeholder="السبب…" />
             </div>
             <div class="field grow" style="min-width:200px">
               <label class="tiny">تفاصيل (اختياري)</label>
@@ -171,6 +159,13 @@ export class StocktakePage {
   woNote = '';
 
   items = computed(() => this.db.items().filter(i => i.active).slice().sort((a, b) => a.tradeName.localeCompare(b.tradeName)));
+  catOptions = () => [
+    { value: '', label: 'كل التصنيفات' },
+    ...this.categories().map(c => ({ value: c, label: c })),
+  ];
+  itemOptions = () => this.items().map(i => ({ value: i.id, label: i.tradeName, hint: `متاح ${this.stock(i.id)} ${this.unitOf(i)}` }));
+  reasonOptions = ['تالف', 'منتهي الصلاحية', 'مرتجع للمورد', 'فرق جرد'].map(r => ({ value: r, label: r }));
+
   categories = computed(() => [...new Set(this.items().map(i => i.category))].sort());
   history = computed(() => this.db.stocktakes());
 

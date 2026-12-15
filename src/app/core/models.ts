@@ -9,6 +9,10 @@ export interface User {
   role: Role;
   password: string;
   active: boolean;
+  /** حذف ناعم: الحساب مقفول ومش بيظهر في القايمة، ومستنده بيفضل عشان التقارير القديمة */
+  deleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
 }
 
 export interface Item {

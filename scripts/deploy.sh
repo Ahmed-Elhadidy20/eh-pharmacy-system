@@ -27,6 +27,21 @@ echo "الملف: $MAIN — الهاش: $LOCAL_HASH"
 
 printf '/* /index.html 200\n' > "$OUT/_redirects"
 
+echo "== قائمة الأوفلاين =="
+# كل ملفات البناء (js/css/صور) عشان الـ Service Worker يخزّنها مرة واحدة والنظام يفتح من غير نت
+python3 - "$OUT" <<'PYEOF'
+import json, os, sys
+out = sys.argv[1]
+exts = ('.js', '.css', '.woff2', '.png', '.svg', '.ico', '.webmanifest')
+files = []
+for name in sorted(os.listdir(out)):
+    if name.endswith(exts) and os.path.isfile(os.path.join(out, name)):
+        files.append('/' + name)
+with open(os.path.join(out, 'precache.json'), 'w', encoding='utf-8') as f:
+    json.dump({'version': files[0] if files else '', 'files': files}, f)
+print('ملفات الأوفلاين:', len(files))
+PYEOF
+
 echo "== نشر =="
 TOK="$(cat ~/.vault/cloudflare-api-token-pages-deploy-f6bf95/password)"
 CLOUDFLARE_API_TOKEN="$TOK" CLOUDFLARE_ACCOUNT_ID=08869133ad86e795cbbff180b4daabbc \

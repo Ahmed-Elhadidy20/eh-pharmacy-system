@@ -120,6 +120,7 @@ export class Shell {
     { path: '/alerts', label: 'التنبيهات', icon: 'bell', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
     { path: '/reports', label: 'التقارير', icon: 'chart', roles: ['admin', 'pharmacist', 'viewer'] },
     { path: '/audit', label: 'سجل الحركات', icon: 'shield', roles: ['admin', 'pharmacist'] },
+    { path: '/help', label: 'المساعدة', icon: 'shield', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
     { path: '/settings', label: 'الإعدادات والمستخدمين', icon: 'settings', roles: ['admin'] },
   ];
 

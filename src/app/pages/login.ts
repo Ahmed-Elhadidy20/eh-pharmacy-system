@@ -136,15 +136,10 @@ export class LoginPage {
       this.router.navigateByUrl('/dashboard');
       return;
     }
-    // زر «جرّب النظام» في صفحة البيع، ولينك «ادخل بحساب تجريبي» في البورتفوليو، بيوصلوا هنا بـ?demo=1
+    // أي لينك ديمو قديم (?demo=1) بنحوّله للديمو الجديد اللي مش محتاج حساب ولا باسورد
     if (wantsDemo) {
-      this.username = 'demo';
-      this.password = '123456';
-      this.demoMode.set(true);
-      // بندخل لوحدنا بعد ما الشاشة تترسم، عشان الزائر ميعملش أي خطوة
-      setTimeout(() => {
-        if (!this.loading() && !this.auth.isLoggedIn()) void this.submit();
-      }, 0);
+      this.clearDemoParam();
+      this.router.navigateByUrl('/demo');
     }
   }
 

@@ -7,6 +7,7 @@ import {
 } from 'firebase/auth';
 import { doc, Firestore, getDoc, getDocFromServer, getFirestore, setDoc } from 'firebase/firestore';
 import { emailFor, fbAuth, fbDb, firebaseConfig } from './firebase';
+import { DEMO_STORE_ID, clearDemoSession, isDemoSession } from './demo';
 import { Db } from './store';
 import { Role } from './models';
 
@@ -15,6 +16,10 @@ export interface SessionUser {
   username: string;
   name: string;
   role: Role;
+  /** آخر يوم في التجربة المجانية (لو الحساب حساب تجربة) */
+  trialEndsAt?: string;
+  /** اتريط بجوجل درايف بتاع العميل ولا لسه */
+  driveLinked?: boolean;
 }
 
 export type Perm =
@@ -42,6 +47,17 @@ export class Auth {
   async init(): Promise<void> {
     if (this.started) return;
     this.started = true;
+    // وضع الديمو: مفيش Firebase خالص — جلسة محلية باسم مدير الديمو
+    if (isDemoSession()) {
+      this.db.storeId = DEMO_STORE_ID;
+      this.db.writable = true;
+      this.db.canReadPurchases = true;
+      this.db.canReadUsers = true;
+      this.db.canReadAudit = true;
+      this.session.set({ id: 'u-demo', username: 'admin', name: 'مدير الصيدلية (ديمو)', role: 'admin' });
+      await this.db.loadAll();
+      return;
+    }
     const fbUser = await new Promise<FbUser | null>(resolve => {
       const stop = onAuthStateChanged(
         fbAuth,
@@ -67,7 +83,7 @@ export class Auth {
       this.db.writable = false;
       throw new Error('حسابك مش متسجل في قائمة المستخدمين — كلم المدير');
     }
-    const d = snap.data() as { username?: string; name?: string; role?: Role; active?: boolean; storeId?: string };
+    const d = snap.data() as { username?: string; name?: string; role?: Role; active?: boolean; storeId?: string; trialEndsAt?: string; driveLinked?: boolean };
     if (d.active === false) {
       await signOut(fbAuth);
       this.session.set(null);
@@ -88,6 +104,8 @@ export class Auth {
       username: d.username || (u.email ?? '').split('@')[0],
       name: d.name || d.username || u.email || '',
       role,
+      ...(d.trialEndsAt ? { trialEndsAt: d.trialEndsAt } : {}),
+      ...(d.driveLinked !== undefined ? { driveLinked: d.driveLinked } : {}),
     });
     this.db.writable = role !== 'viewer';
     this.db.canReadPurchases = role === 'admin' || role === 'pharmacist';
@@ -97,6 +115,11 @@ export class Auth {
   }
 
   async login(username: string, password: string): Promise<string | null> {
+    if (isDemoSession()) {
+      this.session.set({ id: 'u-demo', username: username || 'admin', name: 'مدير الصيدلية (ديمو)', role: 'admin' });
+      await this.db.loadAll();
+      return null;
+    }
     try {
       const cred = await signInWithEmailAndPassword(fbAuth, emailFor(username), password);
       await this.attach(cred.user);
@@ -114,6 +137,12 @@ export class Auth {
   }
 
   async logout(): Promise<void> {
+    if (isDemoSession()) {
+      // خروج من الديمو = مسح كل حاجة الزائر عملها والرجوع لصفحة البيع
+      clearDemoSession();
+      window.location.replace('/welcome');
+      return;
+    }
     try { await signOut(fbAuth); } catch { /* ignore */ }
     this.db.unlisten();
     this.session.set(null);
@@ -122,6 +151,14 @@ export class Auth {
 
   /** الأدمن ينشئ حساب جديد: مستخدم في Firebase Auth (تطبيق ثانوي) + مستند users/{uid} */
   async createUser(input: { username: string; name: string; role: Role; password: string }): Promise<string | null> {
+    if (isDemoSession()) {
+      // في الديمو المستخدم بيتضاف في قائمة المستخدمين المحلية بس
+      const uname = input.username.trim().toLowerCase();
+      if (!uname) return 'اكتب اسم المستخدم';
+      if (this.db.users().some(u => (u.username || '').toLowerCase() === uname)) return 'اسم المستخدم ده محجوز، جرّب غيره';
+      this.db.saveUser({ id: 'u-demo-' + Date.now().toString(36), username: uname, name: input.name.trim() || uname, role: input.role, password: '', active: true });
+      return null;
+    }
     const email = emailFor(input.username);
     const secondary = initializeApp(firebaseConfig, 'create-' + Date.now());
     try {
@@ -153,6 +190,10 @@ export class Auth {
 
   /** تحقق حساب المدير في جلسة مؤقتة لا تغيّر جلسة الكاشير. */
   async withDiscountManager<T>(username: string, password: string, write: (db: Firestore, manager: { userId: string; userName: string }) => Promise<T>): Promise<T> {
+    if (isDemoSession()) {
+      // مفيش تحقق حقيقي في الديمو — بنمرر اعتماد باسم مدير الديمو
+      return write(null as unknown as Firestore, { userId: 'u-demo', userName: 'مدير الصيدلية (ديمو)' });
+    }
     const storeId = this.db.storeId;
     if (!storeId || !this.user() || !username.trim() || !password) throw new Error('اكتب اسم المستخدم وكلمة مرور المدير');
     const app = initializeApp(firebaseConfig, 'discount-' + crypto.randomUUID());
@@ -177,6 +218,12 @@ export class Auth {
 
   /** تحديث بيانات مستخدم (الاسم/الدور/التفعيل) — قواعد Firestore بتسمح للأدمن بس */
   async updateUserDoc(uid: string, patch: { name?: string; role?: Role; active?: boolean }): Promise<string | null> {
+    if (isDemoSession()) {
+      const u = this.db.users().find(x => x.id === uid);
+      if (!u) return 'المستخدم غير موجود';
+      this.db.saveUser({ ...u, ...patch });
+      return null;
+    }
     try {
       await setDoc(doc(fbDb, 'users', uid), patch, { merge: true });
       return null;
@@ -187,6 +234,7 @@ export class Auth {
 
   /** تغيير كلمة مرور الحساب الحالي (Firebase Auth) */
   async changeOwnPassword(current: string, next: string): Promise<string | null> {
+    if (isDemoSession()) return null;
     const u = fbAuth.currentUser;
     if (!u || !u.email) return 'مفيش جلسة مسجلة';
     try {

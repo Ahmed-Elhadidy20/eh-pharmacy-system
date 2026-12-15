@@ -3,17 +3,29 @@ import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/rou
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
 import { DeviceBackup } from '../core/device-backup';
+import { clearDemoSession } from '../core/demo';
 import { Toast } from '../core/toast';
+import { Trial } from '../core/trial';
+import { TRIAL_DAYS, WHATSAPP_DISPLAY, waLink } from '../core/flags';
 import { Role } from '../core/models';
 import { roleLabel } from '../core/util';
 import { Icon } from '../shared/icon';
+import { TrialGate } from './trial-gate';
 
 interface NavItem { path: string; label: string; icon: string; roles: Role[]; badge?: number; }
 
 @Component({
   selector: 'app-shell',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, Icon],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, Icon, TrialGate],
   template: `
+    @if (demo()) {
+      <div class="demo-bar">
+        <span class="tag">وضع تجريبي</span>
+        <span class="txt">كل اللي بتعمله هنا بيتجرب ومش بيتحفظ — بيتشال أول ما تقفل الصفحة.</span>
+        <a class="demo-link" [href]="waTrial" target="_blank" rel="noopener">اطلب حساب {{ days }} يوم</a>
+        <button class="demo-exit" (click)="exitDemo()">خروج من الديمو</button>
+      </div>
+    }
     <div class="app">
       <aside class="sidebar">
         <div class="side-brand">
@@ -49,6 +61,12 @@ interface NavItem { path: string; label: string; icon: string; roles: Role[]; ba
             <div class="title">{{ title() }}</div>
             <div class="sub">{{ today }}</div>
           </div>
+          @if (trialLeft() !== null && !demo()) {
+            <a class="trial-chip" [class.warn]="trialLeft()! <= 3" [href]="trial.waContinue" target="_blank" rel="noopener" [title]="'فاضل في التجربة ' + trialLeft() + ' يوم'">
+              <app-icon name="clock" [size]="14" />
+              <span>التجربة: {{ trialLeft() }} يوم</span>
+            </a>
+          }
           @if (pendingCount() > 0) {
             <button class="sync-chip" (click)="showPending()" [title]="pendingTitle()">
               <app-icon name="upload" [size]="15" />
@@ -78,6 +96,9 @@ interface NavItem { path: string; label: string; icon: string; roles: Role[]; ba
             </div>
           }
           <router-outlet />
+          @if (trial.blocked()) {
+            <div class="gate-cover"><app-trial-gate /></div>
+          }
         </main>
       </div>
 
@@ -91,13 +112,36 @@ interface NavItem { path: string; label: string; icon: string; roles: Role[]; ba
       </nav>
     </div>
   `,
+  styles: [`
+    .demo-bar{position:sticky;top:0;z-index:45;display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#0f172a;color:#e2e8f0;padding:7px 14px;font-size:12px}
+    .demo-bar .tag{background:#f59e0b;color:#111827;font-weight:800;padding:2px 9px;border-radius:999px;font-size:11px}
+    .demo-bar .txt{flex:1;min-width:180px;line-height:1.5}
+    .demo-bar .demo-link{background:#14b8a6;color:#04211f;font-weight:800;padding:4px 10px;border-radius:9px;white-space:nowrap}
+    .demo-bar .demo-exit{background:transparent;color:#cbd5e1;border:1px solid rgba(255,255,255,.3);border-radius:9px;padding:4px 10px;font-weight:700;cursor:pointer;white-space:nowrap}
+    .demo-bar .demo-exit:hover{background:rgba(255,255,255,.08);color:#fff}
+    .trial-chip{display:inline-flex;align-items:center;gap:5px;background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:700;white-space:nowrap}
+    .trial-chip.warn{background:#fef3c7;color:#92400e;border-color:#fde68a}
+    .gate-cover{position:fixed;inset:0;background:var(--bg);z-index:70;overflow:auto}
+    @media(max-width:980px){.demo-bar{padding:6px 10px;font-size:11.5px;gap:6px}.demo-bar .txt{min-width:120px}.trial-chip span{display:none}}
+  `],
 })
 export class Shell {
   auth = inject(Auth);
+  trial = inject(Trial);
   private db = inject(Db);
   private router = inject(Router);
   private deviceBackup = inject(DeviceBackup);
   private toast = inject(Toast);
+
+  demo = () => this.db.demo;
+  days = TRIAL_DAYS;
+  waTrial = waLink(`مرحبًا أحمد، عايز حساب تجربة ${TRIAL_DAYS} يوم لنظام إدارة الصيدلية. اسم النشاط: … والمحافظة: …`);
+  trialLeft = this.trial.daysLeft;
+
+  exitDemo() {
+    clearDemoSession();
+    window.location.replace('/welcome');
+  }
 
   user = this.auth.user;
   roleLabel = roleLabel;
@@ -161,6 +205,8 @@ export class Shell {
   constructor() {
     this.router.events.subscribe(() => this.syncTitle());
     this.syncTitle();
+    // وضع الديمو: مفيش نسخ ولا مزامنة ولا نسخة يومية — كل حاجة مؤقتة
+    if (this.db.demo) return;
     // النسخ على جهاز العميل (بيشتغل والنظام مفتوح — المتصفح مش بيسمح بيه والتطبيق مقفول)
     this.deviceBackup.start(() => this.db.snapshotPayload());
     // نسخة احتياطية يومية تلقائية أول ما المدير يفتح النظام

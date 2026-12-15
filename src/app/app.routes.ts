@@ -12,6 +12,8 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/login').then(m => m.LoginPage),
     title: 'تسجيل الدخول | نظام إدارة الصيدلية',
   },
+  // الديمو الكامل: بيدخل على طول ببيانات جاهزة، وكل تعديل فيه بيتشال أول ما الزائر يخرج
+  { path: 'demo', pathMatch: 'full', redirectTo: 'dashboard' },
   {
     path: '',
     canActivate: [authGuard],

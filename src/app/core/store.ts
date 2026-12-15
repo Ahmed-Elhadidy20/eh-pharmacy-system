@@ -9,6 +9,7 @@ import {
   ReturnDoc, Role, Sale, SaleLine, Settings, Shift, Supplier, SupplierPayment, SupplierReturn, SupplierReturnLine, User, Stocktake, StocktakeLine } from './models';
 import { daysUntil, paymentLabel, round2, todayISO, uid, ymd, addDays } from './util';
 import { ImportRow } from './item-import';
+import { LocalEngine } from './local-engine';
 
 /** اسم كل مجموعة في Firestore مقابل الحقل اللي في الحالة */
 const COLLECTIONS = {
@@ -113,6 +114,40 @@ export class Db {
   /** الصيدلية الحالية — كل بيانات التشغيل تحت stores/{storeId}/… */
   storeId = '';
 
+  // ---------- الوضع المحلي ----------
+  /** المحرك: البيانات أصلها على الجهاز. null = الوضع القديم (Firestore) */
+  localEngine: LocalEngine | null = null;
+  readonly localMode = signal(false);
+
+  ensureDeviceId(): string {
+    let id = localStorage.getItem('eh-device-id') ?? '';
+    if (!id) {
+      id = 'dev-' + Math.random().toString(36).slice(2, 8);
+      localStorage.setItem('eh-device-id', id);
+    }
+    return id;
+  }
+
+  async enableLocal(deviceId: string, storeId = 'local'): Promise<void> {
+    this.storeId = storeId;
+    this.localEngine = await LocalEngine.open({
+      storeId,
+      deviceId,
+      collections: COLLECTIONS as unknown as Record<string, string>,
+      settingsDoc: SETTINGS_DOC,
+      seed: () => buildSeed(),
+      snapshotMaps: (st) => this.snapshotMaps(st),
+      settingsJson: (st) => this.settingsJson(st),
+      applyState: (st) => {
+        this.written = this.snapshotMaps(st);
+        this.settingsWritten = this.settingsJson(st);
+        this.state.set(st);
+        this.ready.set(true);
+      },
+    });
+    this.localMode.set(true);
+  }
+
   private storeCol(name: string) {
     return collection(fbDb, 'stores', this.storeId, name);
   }
@@ -192,6 +227,11 @@ export class Db {
       this.ready.set(true);
       return;
     }
+    // الوضع المحلي: الأصل على الجهاز
+    if (this.localEngine) {
+      await this.localEngine.hydrate();
+      return;
+    }
     const entries = Object.entries(COLLECTIONS) as Array<[ArrayKey, string]>;
     const allowed = (key: ArrayKey) =>
       key === 'purchases' ? this.canReadPurchases
@@ -268,6 +308,8 @@ export class Db {
 
   /** مزامنة لحظية: أي تغيير على Firestore (من جهاز تاني) بيوصل هنا فورًا */
   private listen() {
+    // الوضع المحلي: مفيش مستمعات Firestore — المزامنة بتيجي من محرك درايف
+    if (this.localEngine) return;
     if (this.demo) return;
     this.unlisten();
     this.listenersOff = false;
@@ -490,6 +532,11 @@ export class Db {
   }
 
   private push(ops: Array<{ path: string; data?: Record<string, unknown> }>) {
+    // الوضع المحلي: الكتابة على الجهاز أولًا، والرفع مسؤولية محرك المزامنة
+    if (this.localEngine) {
+      this.localEngine.write(ops, (m) => this.syncError.set(m));
+      return;
+    }
     const chunks: Array<typeof ops> = [];
     for (let i = 0; i < ops.length; i += 400) chunks.push(ops.slice(i, i + 400));
     void (async () => {
@@ -1089,7 +1136,10 @@ export class Db {
       const date = new Date();
       const tag = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}`;
       const seq = this.nextOfflineSeq(tag);
-      const invoiceNo = `OFF-${tag}-${String(seq).padStart(4, '0')}`;
+      // محلي: رقم فاتورة حقيقي متسلسل على الجهاز
+      const invoiceNo = this.localEngine
+        ? `INV-${tag}-${String(seq).padStart(4, '0')}`
+        : `OFF-${tag}-${String(seq).padStart(4, '0')}`;
       const saleId = uid('sale-');
       const sale: Sale = {
         id: saleId,
@@ -1117,20 +1167,21 @@ export class Db {
         `بيع أوفلاين ${lines.length} صنف بمبلغ ${total} — هيتزامن لما النت يرجع`,
         input.userName, input.userId, total,
       );
-      const path = doc(fbDb, 'stores', storeId);
       const priorBatches = new Map(st.batches.map(x => [x.id, x]));
       const changed = batches
         .filter(x => x.qty !== priorBatches.get(x.id)?.qty)
-        .map(x => ({ batch: x, ref: doc(path, 'batches', x.id) }));
-      const b = writeBatch(fbDb);
-      for (const { batch, ref } of changed) b.update(ref, { qty: batch.qty });
-      b.set(doc(path, 'invoices', saleId), JSON.parse(JSON.stringify(sale)));
-      b.set(doc(path, 'audit', aud.id), JSON.parse(JSON.stringify(aud)));
-      await b.commit();
-      this.markPending(saleId);
-      // الشاشة تتحدث فورًا من غير ما نستنى السيرفر
+        .map(x => ({ batch: x }));
+      if (!this.localEngine) {
+        const path = doc(fbDb, 'stores', storeId);
+        const b = writeBatch(fbDb);
+        for (const { batch } of changed) b.update(doc(path, 'batches', batch.id), { qty: batch.qty });
+        b.set(doc(path, 'invoices', saleId), JSON.parse(JSON.stringify(sale)));
+        b.set(doc(path, 'audit', aud.id), JSON.parse(JSON.stringify(aud)));
+        await b.commit();
+        this.markPending(saleId);
+      }
       const cur = this.state();
-      this.state.set({
+      const nextState = {
         ...cur,
         sales: [sale, ...cur.sales],
         batches: cur.batches.map(x => {
@@ -1138,10 +1189,14 @@ export class Db {
           return hit ? { ...x, qty: hit.batch.qty } : x;
         }),
         audit: [aud, ...cur.audit],
-      });
+      };
+      if (this.localEngine) this.patch(nextState);
+      else this.state.set(nextState);
       return sale;
     };
     if (needsApproval) return input.approveDiscount!(write);
+    // الوضع المحلي: مفيش ترانزاكشن على سيرفر — الكتابة على الجهاز مباشرة
+    if (this.localEngine) return writeOffline();
     return this.withOffline(() => write(fbDb), writeOffline);
   }
 
@@ -1868,6 +1923,20 @@ export class Db {
 
   async createBackup(userName: string, userId: string, reason = 'نسخة يومية تلقائية'): Promise<BackupMeta> {
     const payload = this.backupPayload();
+    // الوضع المحلي: النسخة على الجهاز وترفع على درايف العميل (مفيش سيرفر)
+    if (this.localEngine) {
+      const st = this.state();
+      const meta = await this.localEngine.backup(payload, userName, userId, reason, {
+        items: st.items.length, batches: st.batches.length, sales: st.sales.length,
+        returns: st.returns.length, purchases: st.purchases.length, customers: st.customers.length,
+        shifts: st.shifts.length, audit: st.audit.length,
+      });
+      const aud = this.makeAudit('backup.create', 'backup', meta.id,
+        `نسخة احتياطية ${reason} — ${(payload.length / 1024).toFixed(0)} ك.ب`, userName, userId);
+      this.patch({ audit: [aud, ...this.state().audit] });
+      this.backups.set([meta, ...this.backups()]);
+      return meta;
+    }
     if (this.demo) {
       const at = new Date().toISOString();
       const id = 'bk-' + at.replace(/[-:T.]/g, '').slice(0, 14);

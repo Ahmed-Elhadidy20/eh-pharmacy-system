@@ -6,6 +6,36 @@ import { App } from './app/app';
 bootstrapApplication(App, appConfig)
   .catch((err) => console.error(err));
 
+// ---------- تشغيل أوفلاين (PWA) ----------
+// الـ Service Worker بيخزّن ملفات النظام عشان يفتح من غير نت.
+// بيشتغل على HTTPS بس، وبيحدّث نفسه لما النت يرجع.
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').then(async () => {
+      // نتأكد إن كل ملفات الشاشات اتخزنت، ونطلب تسخين الكاش لو ناقص
+      const reg = await navigator.serviceWorker.ready;
+      const ask = (msg: string) => new Promise<{ need?: number; cached?: number; warmed?: number } | null>((resolve) => {
+        const ch = new MessageChannel();
+        const t = setTimeout(() => resolve(null), 4000);
+        ch.port1.onmessage = (e) => { clearTimeout(t); resolve(e.data); };
+        reg.active?.postMessage(msg, [ch.port2]);
+      });
+      for (let i = 0; i < 4; i++) {
+        const st = await ask('STATUS');
+        if (!st || !st.need) return;
+        if ((st.cached ?? 0) >= (st.need ?? 0)) {
+          localStorage.setItem('eh-offline-warmed', BUILD_TAG_OFFLINE);
+          return;
+        }
+        await ask('WARM');
+        await new Promise(r => setTimeout(r, 2500));
+      }
+    }).catch(() => { /* مش مشكلة — النظام بيفتح عادي أونلاين */ });
+  });
+}
+
+const BUILD_TAG_OFFLINE = '20261215-0224';
+
 // ---------- متابعة الإصدار ----------
 // الصيدلية بتسيب التاب مفتوح اليوم كله. لما ننشر إصدار جديد، التاب القديم بيحاول
 // يحمّل ملفات مش موجودة تاني فيقع على "Failed to fetch dynamically imported module".

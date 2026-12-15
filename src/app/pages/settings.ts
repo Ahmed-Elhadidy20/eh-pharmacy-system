@@ -241,8 +241,11 @@ import { Toast } from '../core/toast';
                 <label>الدور</label>
                 <app-picker [options]="roleOptions" [value]="f.role" (valueChange)="f.role = asRole($event)" placeholder="الدور…" />
               </div>
-              @if (f.id) {
+              @if (f.id && f.id !== auth.user()?.id) {
                 <label class="row" style="gap:8px;font-weight:600"><input type="checkbox" style="width:auto" [(ngModel)]="f.active"> الحساب نشط</label>
+              }
+              @if (f.id && f.id === auth.user()?.id) {
+                <div class="tiny muted">حسابك الحالي — مينفعش توقف حسابك بنفسك.</div>
               }
               <div class="tiny muted">
                 الحساب بيتعمل فعليًا في Firebase Auth مع مستند <code>users/{{ '{' }}uid{{ '}' }}</code> بالدور ده، والقواعد بتقرأ منه.
@@ -579,6 +582,11 @@ export class SettingsPage {
         if (err) { this.toast.show(err, 'err'); return; }
         this.toast.show('تم إنشاء المستخدم — يقدر يدخل بالباسورد اللي كتبته', 'ok');
       } else {
+        // حماية من القفل الدائري: مينفعش توقف حسابك، ومينفعش توقف آخر مدير نشط
+        const isSelf = f.id === this.auth.user()?.id;
+        const othersActiveAdmins = this.db.users().filter(u => u.id !== f.id && u.role === 'admin' && u.active && !u.deleted).length;
+        if (isSelf && f.active === false) { this.toast.show('مينفعش توقف حسابك بنفسك', 'err'); return; }
+        if (f.active === false && f.role === 'admin' && othersActiveAdmins === 0) { this.toast.show('لازم يفضل مدير نشط واحد على الأقل', 'err'); return; }
         const err = await this.auth.updateUserDoc(f.id, { name: f.name.trim(), role: f.role, active: f.active });
         if (err) { this.toast.show(err, 'err'); return; }
         this.toast.show('تم تحديث بيانات المستخدم', 'ok');

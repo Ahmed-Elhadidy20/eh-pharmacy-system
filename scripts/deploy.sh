@@ -5,6 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=dist/eh-pharmacy/browser
 
+echo "== أيقونات التطبيق =="
+# بتتولد من السكربت (بدون مكتبات خارجية) عشان تفضل موجودة في كل بناء
+python3 scripts/make-icons.py || { echo "توليد الأيقونات فشل"; exit 1; }
+
 echo "== بناء =="
 if ! npx ng build > /tmp/eh-build.log 2>&1; then
   echo "البناء فشل — مفيش نشر. آخر سطور اللوج:"

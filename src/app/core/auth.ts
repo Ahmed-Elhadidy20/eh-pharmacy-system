@@ -9,6 +9,7 @@ import { doc, Firestore, getDoc, getDocFromServer, getFirestore, setDoc } from '
 import { emailFor, fbAuth, fbDb, firebaseConfig } from './firebase';
 import { DEMO_STORE_ID, clearDemoSession, isDemoSession } from './demo';
 import { Db } from './store';
+import { localFirstEnabled } from './local-flag';
 import { Role } from './models';
 
 export interface SessionUser {
@@ -47,6 +48,18 @@ export class Auth {
   async init(): Promise<void> {
     if (this.started) return;
     this.started = true;
+    // وضع المعاينة/المحلي: البيانات على الجهاز، والجلسة محلية (مفيش سيرفر مصادقة)
+    if (localFirstEnabled()) {
+      const deviceId = this.db.ensureDeviceId();
+      await this.db.enableLocal(deviceId);
+      this.session.set({ id: 'local-admin', username: 'admin', name: 'مدير النظام (محلي)', role: 'admin' });
+      this.db.writable = true;
+      this.db.canReadPurchases = true;
+      this.db.canReadUsers = true;
+      this.db.canReadAudit = true;
+      await this.db.loadAll();
+      return;
+    }
     // وضع الديمو: مفيش Firebase خالص — جلسة محلية باسم مدير الديمو
     if (isDemoSession()) {
       this.db.storeId = DEMO_STORE_ID;

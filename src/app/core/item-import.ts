@@ -45,13 +45,13 @@ export const TEMPLATE_HEADERS = [
 
 const MAX_ROWS = 5000;
 
-function norm(value: unknown): string {
+export function norm(value: unknown): string {
     return String(value ?? '').replace(/[\u200b\u200e\u200f\u202a-\u202e]/g, '').trim();
 }
 
 const AR_DIGITS = '٠١٢٣٤٥٦٧٨٩';
 
-function toNumber(value: unknown): number | null {
+export function toNumber(value: unknown): number | null {
     if (value === null || value === undefined || value === '') return null;
     if (typeof value === 'number') return Number.isFinite(value) ? value : null;
     const raw = norm(value)
@@ -95,7 +95,7 @@ export function parseExpiry(value: unknown): string | null {
     return null;
 }
 
-function headerKey(cell: unknown): string | null {
+export function headerKey(cell: unknown): string | null {
     const h = norm(cell).toLowerCase();
     if (!h) return null;
     for (const col of COLUMNS) if (col.labels.some(l => h === l.toLowerCase())) return col.key;
@@ -229,7 +229,7 @@ async function readXlsx(buffer: ArrayBuffer): Promise<unknown[][]> {
 }
 
 /** بيقرأ ملف إكسل/CSV ويرجّع صفوف خام (أول صف = عناوين الأعمدة) */
-async function readSheet(file: File): Promise<{ headers: string[]; rows: unknown[][] }> {
+export async function readSheet(file: File): Promise<{ headers: string[]; rows: unknown[][] }> {
     const buffer = await file.arrayBuffer();
     const matrix = isZip(buffer) ? await readXlsx(buffer) : parseCsv(decodeText(buffer));
     if (!matrix.length) throw new Error('الملف فاضي');

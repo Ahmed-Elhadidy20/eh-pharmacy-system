@@ -7,11 +7,12 @@ import { BackupMeta, Role, Settings, User } from '../core/models';
 import { discountLimit } from '../core/discounts';
 import { fmtDateTime, roleLabel, uid } from '../core/util';
 import { Icon } from '../shared/icon';
+import { Picker } from '../shared/picker';
 import { Toast } from '../core/toast';
 
 @Component({
   selector: 'app-settings',
-  imports: [FormsModule, Icon],
+  imports: [FormsModule, Icon, Picker],
   template: `
     <div class="stack">
       <div>
@@ -164,27 +165,15 @@ import { Toast } from '../core/toast';
           <div class="row wrap" style="gap:12px;align-items:flex-end">
             <div class="field" style="min-width:190px">
               <label>مكان الحفظ</label>
-              <select [ngModel]="device.settings().mode" (ngModelChange)="setDeviceMode($event)">
-                <option value="downloads">مجلد التنزيلات</option>
-                <option value="folder">فولدر أو هارد مختار</option>
-              </select>
+              <app-picker [options]="modeOptions" [value]="device.settings().mode" (valueChange)="setDeviceMode($event)" placeholder="مكان الحفظ…" />
             </div>
             <div class="field" style="min-width:150px">
               <label>كل</label>
-              <select [ngModel]="device.settings().intervalHours" (ngModelChange)="setDeviceInterval($event)">
-                <option [ngValue]="6">6 ساعات</option>
-                <option [ngValue]="12">12 ساعة</option>
-                <option [ngValue]="24">يوم</option>
-                <option [ngValue]="168">أسبوع</option>
-              </select>
+              <app-picker [options]="intervalOptions" [value]="device.settings().intervalHours.toString()" (valueChange)="setDeviceInterval(+$event)" placeholder="كل قد إيه…" />
             </div>
             <div class="field" style="min-width:150px">
               <label>عدد النسخ المحفوظة</label>
-              <select [ngModel]="device.settings().keep" (ngModelChange)="setDeviceKeep($event)">
-                <option [ngValue]="7">7 نسخ</option>
-                <option [ngValue]="14">14 نسخة</option>
-                <option [ngValue]="30">30 نسخة</option>
-              </select>
+              <app-picker [options]="keepOptions" [value]="device.settings().keep.toString()" (valueChange)="setDeviceKeep(+$event)" placeholder="عدد النسخ…" />
             </div>
             <button class="btn ghost sm" (click)="pickFolder()">اختار فولدر / هارد خارجي</button>
             <button class="btn sm" [disabled]="device.state() === 'running'" (click)="deviceNow()">
@@ -247,12 +236,7 @@ import { Toast } from '../core/toast';
               }
               <div class="field">
                 <label>الدور</label>
-                <select [(ngModel)]="f.role">
-                  <option value="admin">مدير</option>
-                  <option value="pharmacist">صيدلي</option>
-                  <option value="cashier">كاشير</option>
-                  <option value="viewer">عرض تجريبي (قراءة فقط)</option>
-                </select>
+                <app-picker [options]="roleOptions" [value]="f.role" (valueChange)="f.role = asRole($event)" placeholder="الدور…" />
               </div>
               @if (f.id) {
                 <label class="row" style="gap:8px;font-weight:600"><input type="checkbox" style="width:auto" [(ngModel)]="f.active"> الحساب نشط</label>
@@ -383,9 +367,33 @@ export class SettingsPage {
     if (on && this.device.due()) void this.device.runNow('تشغيل النسخ التلقائي');
   }
 
-  setDeviceMode(mode: 'downloads' | 'folder') {
-    this.device.update({ mode });
-    if (mode === 'folder' && !this.device.folderName()) {
+  modeOptions = [
+    { value: 'downloads', label: 'مجلد التنزيلات' },
+    { value: 'folder', label: 'فولدر أو هارد مختار' },
+  ];
+  intervalOptions = [
+    { value: '6', label: 'كل 6 ساعات' },
+    { value: '12', label: 'كل 12 ساعة' },
+    { value: '24', label: 'كل يوم' },
+    { value: '168', label: 'كل أسبوع' },
+  ];
+  keepOptions = [
+    { value: '7', label: 'نحتفظ بـ 7 نسخ' },
+    { value: '14', label: 'نحتفظ بـ 14 نسخة' },
+    { value: '30', label: 'نحتفظ بـ 30 نسخة' },
+  ];
+  asRole(v: string): Role { return v as Role; }
+
+  roleOptions = [
+    { value: 'admin', label: 'مدير' },
+    { value: 'pharmacist', label: 'صيدلي' },
+    { value: 'cashier', label: 'كاشير' },
+    { value: 'viewer', label: 'مشاهدة (قراءة فقط)' },
+  ];
+
+  setDeviceMode(mode: string) { const m = mode === 'folder' ? 'folder' : 'downloads';
+    this.device.update({ mode: m });
+    if (m === 'folder' && !this.device.folderName()) {
       this.device.message.set('اضغط «اختار فولدر / هارد خارجي» واختار المكان اللي النسخ تتكتب فيه.');
     }
   }

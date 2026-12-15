@@ -5,6 +5,7 @@ import { Db } from '../core/store';
 import { Sale , DraftClaim } from '../core/models';
 import { downloadCsv, fmtDate, fmtDateTime, money, moneyShort, paymentLabel } from '../core/util';
 import { Icon } from '../shared/icon';
+import { Picker } from '../shared/picker';
 import { ReceiptView } from '../shared/receipt';
 import { A4Dialog, invoiceA4Html } from '../shared/a4';
 import { Toast } from '../core/toast';
@@ -21,7 +22,7 @@ interface RetGroup {
 
 @Component({
   selector: 'app-invoices',
-  imports: [FormsModule, Icon, ReceiptView, A4Dialog],
+  imports: [FormsModule, Icon, ReceiptView, A4Dialog, Picker],
   template: `
     <div class="stack">
       <div class="row between wrap">
@@ -58,23 +59,15 @@ interface RetGroup {
               </div>
               <div class="date-field">
                 <label>الحالة</label>
-                <select [ngModel]="status()" (ngModelChange)="setStatus($event)">
-                  <option value="">كل الحالات</option>
-                  <option value="completed">مكتملة</option>
-                  <option value="partial">مرتجع جزئي</option>
-                  <option value="returned">مرتجعة بالكامل</option>
-                  <option value="voided">ملغاة</option>
-                </select>
+                <div style="min-width:170px">
+                  <app-picker [options]="statusOptions" [value]="status()" (valueChange)="setStatus($event)" placeholder="الحالة…" />
+                </div>
               </div>
               <div class="date-field">
                 <label>الدفع</label>
-                <select [ngModel]="pay()" (ngModelChange)="setPay($event)">
-                  <option value="">كل طرق الدفع</option>
-                  <option value="cash">نقدي</option>
-                  <option value="card">بطاقة</option>
-                  <option value="wallet">محفظة</option>
-                  <option value="credit">آجل</option>
-                </select>
+                <div style="min-width:170px">
+                  <app-picker [options]="payOptions" [value]="pay()" (valueChange)="setPay($event)" placeholder="طريقة الدفع…" />
+                </div>
               </div>
               <button class="btn ghost sm" (click)="clearFilters()">مسح الفلاتر</button>
             </div>
@@ -368,6 +361,21 @@ export class InvoicesPage {
   payLabel = paymentLabel;
   settings = this.db.settings;
   pageSize = 20;
+
+  statusOptions = [
+    { value: '', label: 'كل الحالات' },
+    { value: 'completed', label: 'مكتملة' },
+    { value: 'partial', label: 'مرتجع جزئي' },
+    { value: 'returned', label: 'مرتجعة بالكامل' },
+    { value: 'voided', label: 'ملغاة' },
+  ];
+  payOptions = [
+    { value: '', label: 'كل طرق الدفع' },
+    { value: 'cash', label: 'نقدي' },
+    { value: 'card', label: 'بطاقة' },
+    { value: 'wallet', label: 'محفظة' },
+    { value: 'credit', label: 'آجل' },
+  ];
 
   a4 = signal<string | null>(null);
   tab = signal<'sales' | 'returns'>('sales');

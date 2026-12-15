@@ -80,9 +80,7 @@ import { Toast } from '../core/toast';
                       <button class="icon-btn" [style.color]="u.active ? '#b45309' : '#0f766e'" (click)="toggleActive(u)" [title]="u.active ? 'إيقاف الحساب' : 'تفعيل الحساب'">
                         <app-icon [name]="u.active ? 'alert' : 'check'" [size]="15" />
                       </button>
-                      @if (u.role !== 'admin') {
-                        <button class="icon-btn" style="color:#b91c1c" (click)="askDeleteUser(u)" title="حذف المستخدم"><app-icon name="trash" [size]="15" /></button>
-                      }
+                      <button class="icon-btn" style="color:#b91c1c" (click)="askDeleteUser(u)" title="حذف المستخدم"><app-icon name="trash" [size]="15" /></button>
                     }
                   </td>
                 </tr>
@@ -600,8 +598,9 @@ export class SettingsPage {
   deleteTarget = signal<User | null>(null);
 
   askDeleteUser(u: User) {
-    if (u.role === 'admin') { this.toast.show('مينفعش تحذف حساب مدير', 'err'); return; }
     if (u.id === this.auth.user()?.id) { this.toast.show('مينفعش تحذف حسابك', 'err'); return; }
+    const otherActiveAdmins = this.db.users().filter(x => x.id !== u.id && x.role === 'admin' && x.active && !x.deleted).length;
+    if (u.role === 'admin' && otherActiveAdmins === 0) { this.toast.show('مينفعش تحذف آخر مدير نشط', 'err'); return; }
     this.deleteTarget.set(u);
   }
 

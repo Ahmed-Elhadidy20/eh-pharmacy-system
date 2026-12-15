@@ -15,6 +15,9 @@ service cloud.firestore {
     function isAdminIn(storeId) { return inStore(storeId) && myRole() == 'admin'; }
     function canOperateIn(storeId) { return inStore(storeId) && (myRole() == 'admin' || myRole() == 'pharmacist'); }
     function canSellIn(storeId) { return inStore(storeId) && (myRole() == 'admin' || myRole() == 'pharmacist' || myRole() == 'cashier'); }
+    // الكاشير بيبيع وبيستلم بس. أي حاجة تانية (تكلفة، إدارة، تعديل أسعار، مسح) ممنوعة عليه.
+    function isCashierIn(storeId) { return inStore(storeId) && myRole() == 'cashier'; }
+    function canReceiveIn(storeId) { return canOperateIn(storeId) || isCashierIn(storeId); }
 
     // المستخدمين: كل واحد يقرأ ملفه، ومدير الصيدلية يقرأ/يكتب مستخدمين صيدليته بس
     match /users/{uid} {
@@ -36,7 +39,9 @@ service cloud.firestore {
       }
       match /batches/{id} {
         allow read: if inStore(storeId);
-        allow create, delete: if canOperateIn(storeId);
+        // استلام الكاشير ممنوع يكتب أي تكلفة: سعر الشراء لازم صفر
+        allow create: if canOperateIn(storeId) || (isCashierIn(storeId) && request.resource.data.get('buyPrice', 0) == 0);
+        allow delete: if canOperateIn(storeId);
         allow update: if canOperateIn(storeId) ||
           (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty']));
       }
@@ -73,12 +78,12 @@ service cloud.firestore {
           (isAdminIn(storeId) && 'discountApproval' in request.resource.data && validApproval(id, request.resource.data))
         );
         allow update: if isAdminIn(storeId) ||
-          (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedTotal']));
+          (canOperateIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedTotal']));
         allow delete: if isAdminIn(storeId);
       }
       match /returns/{id} {
         allow read: if inStore(storeId);
-        allow create: if canSellIn(storeId);
+        allow create: if canOperateIn(storeId);
         allow update, delete: if isAdminIn(storeId);
       }
       match /suppliers/{id} {
@@ -93,19 +98,18 @@ service cloud.firestore {
       }
       match /customers/{id} {
         allow read: if inStore(storeId);
-        allow create, update: if canSellIn(storeId);
+        allow create, update: if canOperateIn(storeId);
         allow delete: if isAdminIn(storeId);
       }
       match /customerPayments/{id} {
         allow read: if inStore(storeId);
-        allow create: if canSellIn(storeId);
+        allow create: if canOperateIn(storeId);
         allow update, delete: if isAdminIn(storeId);
       }
       match /shifts/{id} {
         allow read: if inStore(storeId);
-        allow create: if canSellIn(storeId);
-        allow update: if isAdminIn(storeId) || canOperateIn(storeId) ||
-          (canSellIn(storeId) && resource.data.userId == request.auth.uid);
+        allow create: if canOperateIn(storeId);
+        allow update: if isAdminIn(storeId) || canOperateIn(storeId);
         allow delete: if isAdminIn(storeId);
       }
       match /supplierPayments/{id} {

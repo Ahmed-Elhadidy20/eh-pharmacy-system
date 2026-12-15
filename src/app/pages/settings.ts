@@ -62,16 +62,16 @@ import { Toast } from '../core/toast';
           <button class="btn sm" (click)="openNewUser()"><app-icon name="plus" [size]="15" /> مستخدم جديد</button>
         </div>
         <div class="table-wrap">
-          <table>
-            <thead><tr><th>الاسم</th><th>اسم المستخدم</th><th>الدور</th><th>الحالة</th><th>ملاحظة</th><th></th></tr></thead>
+          <table class="users-table">
+            <thead><tr><th>الاسم</th><th class="u-user">اسم المستخدم</th><th>الدور</th><th>الحالة</th><th class="u-note">ملاحظة</th><th></th></tr></thead>
             <tbody>
               @for (u of users(); track u.id) {
                 <tr>
                   <td style="font-weight:600">{{ u.name }}</td>
-                  <td class="num tiny">{{ u.username }}</td>
+                  <td class="num tiny u-user">{{ u.username }}</td>
                   <td><span class="badge brand">{{ role(u.role) }}</span></td>
                   <td>@if (u.active) { <span class="badge ok">نشط</span> } @else { <span class="badge">موقوف</span> }</td>
-                  <td class="tiny muted">{{ u.id === auth.user()?.id ? 'الحساب الحالي' : '—' }}</td>
+                  <td class="tiny muted u-note">{{ u.id === auth.user()?.id ? 'الحساب الحالي' : '—' }}</td>
                   <td class="nowrap">
                     <button class="icon-btn" (click)="openEditUser(u)" title="تعديل"><app-icon name="edit" [size]="15" /></button>
                     @if (u.id === auth.user()?.id) {
@@ -356,6 +356,14 @@ import { Toast } from '../core/toast';
     .perms{display:flex;flex-direction:column;gap:6px;color:#475569}
     .note{background:#f0fbf9;border:1px solid #bfe6e2;border-radius:12px;padding:12px;color:#0b5f59}
     td .icon-btn{width:30px;height:30px;margin-inline-start:4px}
+    /* على الموبايل: الأزرار لازم تبان من غير سحب أفقي — بنشيل الأعمدة الثانوية ونقلل الحشو */
+    @media(max-width:620px){
+      .users-table{width:100%;table-layout:auto}
+      .users-table th.u-user,.users-table td.u-user,.users-table th.u-note,.users-table td.u-note{display:none}
+      .users-table th,.users-table td{padding-left:5px;padding-right:5px;font-size:12px}
+      .users-table td .icon-btn{width:28px;height:28px;margin-inline-start:1px}
+      .users-table td .badge{font-size:10.5px;padding:2px 6px}
+    }
     @media(max-width:640px){.info-grid{grid-template-columns:1fr}}
   `],
 })

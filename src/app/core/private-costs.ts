@@ -58,7 +58,7 @@ export function splitInvoiceCosts<T extends { lines: ReadonlyArray<{ cost?: unkn
   const saleLines = lines.map(({ cost, ...shared }) => {
     if (cost !== undefined && !isCost(cost)) throw new Error('Invalid historical invoice cost');
     unitCosts.push(cost ?? null);
-    return shared;
+    return shared as Omit<T['lines'][number], 'cost'>;
   });
   return { shared: { ...invoice, lines: saleLines }, unitCosts };
 }

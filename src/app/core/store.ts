@@ -75,6 +75,10 @@ export class Db {
 
   /** اشتراكات المزامنة اللحظية (onSnapshot) */
   private subs: Unsubscribe[] = [];
+  /** المستمعات متوقفة مؤقتًا لأن التاب في الخلفية — توفير قراءات الخطة المجانية */
+  private listenersOff = false;
+  private hideTimer: ReturnType<typeof setTimeout> | null = null;
+  private visibilityWatched = false;
 
   readonly data = this.state.asReadonly();
   readonly items = computed(() => this.state().items);
@@ -166,6 +170,7 @@ export class Db {
       this.flush(fresh, true);
       this.ready.set(true);
       this.listen();
+      this.watchVisibility();
       return;
     }
 
@@ -174,11 +179,13 @@ export class Db {
     this.state.set(st);
     this.ready.set(true);
     this.listen();
+    this.watchVisibility();
   }
 
   /** مزامنة لحظية: أي تغيير على Firestore (من جهاز تاني) بيوصل هنا فورًا */
   private listen() {
     this.unlisten();
+    this.listenersOff = false;
     for (const [key, col] of Object.entries(COLLECTIONS) as Array<[ArrayKey, string]>) {
       if (col === COLLECTIONS.users && !this.canReadUsers) continue;
       if (col === COLLECTIONS.purchases && !this.canReadPurchases) continue;
@@ -234,6 +241,35 @@ export class Db {
       () => { /* ignore */ },
     ));
   }
+
+  /**
+   * التاب اللي في الخلفية بيوقف المزامنة اللحظية بعد دقيقة.
+   * الصيدلية بتسيب النظام مفتوح اليوم كله، وكل مستمع شغال بيقرأ من Firestore مع أي تغيير —
+   * ده أكبر بند في فاتورة الخطة المجانية. أول ما التاب يرجع يشتغل، المزامنة ترجع لوحدها.
+   */
+  watchVisibility() {
+    if (this.visibilityWatched || typeof document === 'undefined') return;
+    this.visibilityWatched = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        if (this.hideTimer) clearTimeout(this.hideTimer);
+        this.hideTimer = setTimeout(() => {
+          this.hideTimer = null;
+          this.unlisten();
+          this.listenersOff = true;
+        }, 60000);
+        return;
+      }
+      if (this.hideTimer) {
+        clearTimeout(this.hideTimer);
+        this.hideTimer = null;
+      }
+      if (this.listenersOff) this.listen();
+    });
+  }
+
+  /** المزامنة اللحظية شغالة دلوقتي ولا متوقفة لأن التاب في الخلفية */
+  syncLive = () => !this.listenersOff;
 
   private mergeById<T extends { id: string }>(base: T[], incoming: T[]): T[] {
     const map = new Map<string, T>();

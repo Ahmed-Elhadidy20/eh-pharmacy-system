@@ -42,7 +42,9 @@ import { Toast } from '../core/toast';
             }
           </div>
           <div class="cats">
-            <a class="chip recv-link" routerLink="/receive" title="استلام أصناف">+ استلام</a>
+            @if (auth.can('receive')) {
+              <a class="chip recv-link" routerLink="/receive" title="استلام أصناف">+ استلام</a>
+            }
             <button class="chip" [class.active]="!favoritesOnly() && cat() === ''" (click)="cat.set(''); favoritesOnly.set(false)">الكل</button>
             <button class="chip" [class.active]="favoritesOnly()" (click)="cat.set(''); favoritesOnly.set(true)">المفضلة</button>
             @for (c of categories(); track c) {

@@ -12,6 +12,7 @@ import { Picker } from '../shared/picker';
 import { ReceiptView } from '../shared/receipt';
 import { A4Dialog, invoiceA4Html } from '../shared/a4';
 import { Toast } from '../core/toast';
+import { LEASE_STALE_MS } from '../core/terminal-lease';
 
 @Component({
   selector: 'app-pos',
@@ -316,7 +317,10 @@ import { Toast } from '../core/toast';
           @if (!auth.can('sell')) {
             <div class="notice">حساب العرض التجريبي للقراءة فقط — مش مسموح بالبيع.</div>
           }
-          <button class="btn block" style="margin-top:10px;padding:13px" [disabled]="!cart().length || !auth.can('sell') || saving() || (needsPrescription() && !auth.can('purchases'))" (click)="checkout()">
+          @if (leaseBlocked()) {
+            <div class="notice" role="alert" style="border-color:#fecaca;background:#fef2f2;color:#991b1b">{{ leaseBlocked() }}</div>
+          }
+          <button class="btn block" style="margin-top:10px;padding:13px" [disabled]="!cart().length || !auth.can('sell') || saving() || !!leaseBlocked() || (needsPrescription() && !auth.can('purchases'))" (click)="checkout()">
             @if (saving()) { <span class="spin"></span> } @else {
               <app-icon name="check" [size]="18" /> إتمام البيع — {{ money(total()) }}
             }
@@ -462,6 +466,18 @@ export class PosPage {
   @ViewChild('camVideo') camVideo?: ElementRef<HTMLVideoElement>;
 
   bcItem = signal<Item | null>(null);
+  /** رسالة منع البيع لما جهاز تاني يكون ماسك البيع */
+  leaseBlocked = signal('');
+
+  constructor() { void this.checkLease(); }
+
+  private async checkLease() {
+    const lease = await this.db.loadTerminalLease();
+    if (!lease?.holder) { this.leaseBlocked.set(''); return; }
+    const fresh = Date.now() - Number(lease.heartbeatAt ?? 0) < LEASE_STALE_MS;
+    const mine = lease.holder === this.db.deviceId();
+    this.leaseBlocked.set(!mine && fresh ? 'الجهاز التاني هو اللي ماسك البيع دلوقتي. مفيش بيع ولا استلام من الجهاز ده.' : '');
+  }
 
   showBarcode(itemId: string) {
     const it = this.db.item(itemId);

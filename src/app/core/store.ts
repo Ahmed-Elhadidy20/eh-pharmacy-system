@@ -572,6 +572,20 @@ export class Db {
       .reduce((s, b) => s + Math.max(0, b.qty), 0);
   }
 
+  /** معرّف الجهاز المحلي */
+  deviceId(): string { return this.ensureDeviceId(); }
+
+  /** قراءة فقط لمستند الجهاز اللي ماسك البيع — مفيش كتابة هنا */
+  async loadTerminalLease(): Promise<{ holder: string; heartbeatAt: number; lastSeq?: number } | null> {
+    if (!this.storeId || this.localEngine || this.demo) return null;
+    try {
+      const snap = await getDoc(doc(fbDb, 'stores', this.storeId, 'terminals', 'main'));
+      return snap.exists() ? (snap.data() as { holder: string; heartbeatAt: number; lastSeq?: number }) : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** الكمية القابلة للبيع: الدفعات غير المنتهية فقط */
   sellableStockOf(itemId: string): number {
     return this.state().batches

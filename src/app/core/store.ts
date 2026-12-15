@@ -780,15 +780,20 @@ export class Db {
   }): Batch {
     const st = this.state();
     const item = st.items.find(i => i.id === input.itemId);
-    if (!item) throw new Error('الصنف غير موجود');
-    const qty = round2(input.qty);
-    if (!(qty > 0)) throw new Error('الكمية لازم تكون أكبر من صفر');
+    if (!item?.active) throw new Error('الصنف غير موجود');
+    const qty = input.qty;
+    if (!Number.isFinite(qty) || qty <= 0) throw new Error('الكمية لازم تكون أكبر من صفر');
     const batchNo = (input.batchNo || '').trim();
     const expiry = (input.expiry || '').trim();
+    const date = new Date(expiry + 'T00:00:00Z');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry) || !Number.isFinite(date.getTime()) ||
+        date.toISOString().slice(0, 10) !== expiry || expiry < todayISO()) {
+      throw new Error('اكتب تاريخ صلاحية صحيح من العبوة أو الباركود، وما تستلمش صنف منتهي');
+    }
     const buy = round2(input.buyPrice ?? item.buyPrice);
     const batches = st.batches.slice();
     const sameIdx = batchNo
-      ? batches.findIndex(b => b.itemId === item.id && (b.batchNo || '').trim() === batchNo && (!expiry || b.expiry === expiry))
+      ? batches.findIndex(b => b.itemId === item.id && (b.batchNo || '').trim() === batchNo && b.expiry === expiry)
       : -1;
     let batch: Batch;
     if (sameIdx >= 0) {
@@ -799,7 +804,7 @@ export class Db {
         id: uid('b-'),
         itemId: item.id,
         batchNo: batchNo || 'RCV-' + ymd(new Date()),
-        expiry: expiry || ymd(addDays(new Date(), 365)),
+        expiry,
         qty,
         buyPrice: buy,
         ...(input.supplierId ? { supplierId: input.supplierId } : {}),
@@ -810,7 +815,7 @@ export class Db {
     const supName = input.supplierId ? (st.suppliers.find(s => s.id === input.supplierId)?.name ?? '') : '';
     const aud = this.makeAudit('stock.receive', 'stock', item.tradeName,
       `استلام ${qty} — تشغيلة ${batch.batchNo} — انتهاء ${batch.expiry}${supName ? ' — ' + supName : ''}`,
-      input.userName, input.userId ?? '', qty * (buy || 0));
+      input.userName, input.userId ?? '');
     this.commit({ ...st, batches, audit: [aud, ...st.audit] });
     return batch;
   }

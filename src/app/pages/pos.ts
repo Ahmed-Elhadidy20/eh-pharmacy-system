@@ -884,7 +884,15 @@ export class PosPage {
   unitsOf(id: string) { return Math.max(1, this.itemOf(id)?.unitsPerBox ?? 1); }
   unitOf(id: string) { return this.itemOf(id)?.unit || 'علبة'; }
   smallUnitOf(id: string) { return this.itemOf(id)?.smallUnit || 'وحدة'; }
-  unitLabel(l: CartLine) { return l.unit === 'unit' ? this.smallUnitOf(l.itemId) : this.unitOf(l.itemId); }
+  unitLabel(l: CartLine) { return l.unit === 'unit' ? this.smallUnitOf(l.itemId) : l.unit === 'tablet' ? 'قرص' : this.unitOf(l.itemId); }
+  /** سعر القرص المشتق من الشريط */
+  tabletPriceOf(id: string) {
+    const pack = this.tabletPack(id);
+    const it = this.itemOf(id);
+    if (!pack || !it) return 0;
+    return tabletPriceCents(pack, Math.round(it.sellPrice * 100)) / 100;
+  }
+  hasTablets(id: string) { return !!this.tabletPack(id); }
   /** سعر الوحدة الصغرى = سعر العلبة ÷ عدد الوحدات، مع توضيح التقريب */
   unitPriceOf(id: string) {
     const it = this.itemOf(id);
@@ -894,7 +902,13 @@ export class PosPage {
   }
   roundNote(l: CartLine) {
     const it = this.itemOf(l.itemId);
-    if (!it || l.unit !== 'unit') return '';
+    if (!it) return '';
+    if (l.unit === 'tablet') {
+      const pack = this.tabletPack(l.itemId);
+      if (!pack) return '';
+      return `سعر القرص = الشريط ÷ ${pack.tabletsPerStrip} حبة`;
+    }
+    if (l.unit !== 'unit') return '';
     const per = Math.max(1, it.unitsPerBox ?? 1);
     const exact = it.sellPrice / per;
     const shown = this.unitPriceOf(l.itemId);
@@ -902,7 +916,8 @@ export class PosPage {
     return `سعر ال${this.smallUnitOf(l.itemId)} = ${it.sellPrice} ÷ ${per} = ${exact.toFixed(2)} → ${shown.toFixed(2)} (مقرّب)`;
   }
   /** أقصى كمية مسموحة للبيع بالوحدة المختارة */
-  maxQty(id: string, unit?: 'pack' | 'unit') {
+  maxQty(id: string, unit?: 'pack' | 'unit' | 'tablet') {
+    if (unit === 'tablet') return Math.max(0, Math.floor(this.db.tabletStockOf(id)));
     const avail = this.sellable(id);
     if (unit === 'unit') return Math.max(0, Math.floor(avail));
     const per = this.unitsOf(id);
@@ -913,13 +928,14 @@ export class PosPage {
     const cur = this.cart();
     const l = cur.find(x => x.itemId === id);
     if (!l) return;
-    const nextUnit: 'pack' | 'unit' = l.unit === 'unit' ? 'pack' : 'unit';
     const it = this.itemOf(id);
     if (!it) return;
-    const price = nextUnit === 'unit' ? this.unitPriceOf(id) : it.sellPrice;
+    const cycle: Array<'pack' | 'unit' | 'tablet'> = this.hasTablets(id) ? ['pack', 'unit', 'tablet'] : ['pack', 'unit'];
+    const nextUnit = cycle[(cycle.indexOf((l.unit ?? 'pack') as 'pack' | 'unit' | 'tablet') + 1) % cycle.length];
+    const price = nextUnit === 'unit' ? this.unitPriceOf(id) : nextUnit === 'tablet' ? this.tabletPriceOf(id) : it.sellPrice;
     const max = this.maxQty(id, nextUnit);
     if (max <= 0) {
-      this.toast.show(`المتاح ميكفيش ${nextUnit === 'unit' ? this.smallUnitOf(id) : this.unitOf(id)} كامل`, 'err');
+      this.toast.show(`المتاح ميكفيش ${nextUnit === 'unit' ? this.smallUnitOf(id) : nextUnit === 'tablet' ? 'قرص' : this.unitOf(id)} كامل`, 'err');
       return;
     }
     const qty = Math.min(l.qty, max);

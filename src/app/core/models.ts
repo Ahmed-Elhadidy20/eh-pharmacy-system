@@ -49,6 +49,8 @@ export interface Batch {
   supplierId?: string;
   purchaseId?: string;
   createdAt: string;
+  /** باقي أقراص مفتوحة من شريط (أقل من عدد الحبات في الشريط). الرصيد qty يفضل بالشرائط */
+  tabletRemainder?: number;
 }
 
 export interface SaleLine {
@@ -60,7 +62,7 @@ export interface SaleLine {
   cost: number;
   discount: number;
   /** الوحدة المباعة: علبة كاملة أو وحدة صغرى (شريط/قرص) */
-  unit?: 'pack' | 'unit';
+  unit?: 'pack' | 'unit' | 'tablet';
   /** عدد الوحدات الصغرى اللي اتخصمت من المخزون (qty × unitsPerBox لو البيع بالعلبة) */
   stockUnits?: number;
   /** Net line amount after all discounts; absent on legacy invoices. */
@@ -325,7 +327,7 @@ export interface CartLine {
   price: number;
   discount: number;
   /** الوحدة المباعة: علبة كاملة أو شريط/وحدة (بيع بالشريط) */
-  unit?: 'pack' | 'unit';
+  unit?: 'pack' | 'unit' | 'tablet';
 }
 
 export interface InsurancePlan {

@@ -572,6 +572,15 @@ export class Db {
       .reduce((s, b) => s + Math.max(0, b.qty), 0);
   }
 
+  /** المتاح بالحبات لصنف ليه عدد حبات في الشريط (شرائط × حبات + باقي الأقراص) */
+  tabletStockOf(itemId: string): number {
+    const per = Math.max(0, this.item(itemId)?.tabletsPerStrip ?? 0);
+    if (per <= 1) return 0;
+    return this.state().batches
+      .filter(b => b.itemId === itemId && daysUntil(b.expiry) >= 0)
+      .reduce((s2, b) => s2 + Math.max(0, b.qty) * per + Math.max(0, b.tabletRemainder ?? 0), 0);
+  }
+
   /** الكمية القابلة للبيع: الدفعات غير المنتهية فقط */
   sellableStockOf(itemId: string): number {
     return this.state().batches
@@ -948,6 +957,11 @@ export class Db {
     }
   }
 
+  /** حقول الدفعة اللي بتتكتب مع البيع: الرصيد بالشرائط وباقي الأقراص لو موجود */
+  private static batchWrite(batch: Batch) {
+    return batch.tabletRemainder === undefined ? { qty: batch.qty } : { qty: batch.qty, tabletRemainder: batch.tabletRemainder };
+  }
+
   async sell(input: {
     lines: CartLine[];
     discount: number;
@@ -993,10 +1007,15 @@ export class Db {
       const item = st.items.find(i => i.id === cl.itemId);
       if (!item) throw new Error('صنف غير موجود');
       const perBox = Math.max(1, item.unitsPerBox ?? 1);
-      const needUnits = round2(cl.unit === 'unit' ? cl.qty : cl.qty * perBox);
+      const tabletsPerStrip = Math.max(0, item.tabletsPerStrip ?? 0);
+      const sellingTablets = cl.unit === 'tablet';
+      if (sellingTablets && tabletsPerStrip <= 1) throw new Error('الصنف ده مش متاح للبيع بالقرص');
+      const needUnits = round2(sellingTablets || cl.unit === 'unit' ? cl.qty : cl.qty * perBox);
+      const batchUnits = (b: { qty: number; tabletRemainder?: number }) =>
+        sellingTablets ? Math.max(0, b.qty) * tabletsPerStrip + Math.max(0, b.tabletRemainder ?? 0) : Math.max(0, b.qty);
       const available = batches
         .filter(b => b.itemId === cl.itemId && daysUntil(b.expiry) >= 0)
-        .reduce((s2, b) => s2 + Math.max(0, b.qty), 0);
+        .reduce((s2, b) => s2 + batchUnits(b), 0);
       if (available <= 0) {
         throw new Error(`«${item.tradeName}» منتهي الصلاحية أو غير متوفر — ممنوع البيع`);
       }
@@ -1008,10 +1027,22 @@ export class Db {
       let cost = 0;
       const allocs: Array<{ batchId: string; qty: number }> = [];
       const pool = batches
-        .filter(b => b.itemId === cl.itemId && b.qty > 0 && daysUntil(b.expiry) >= 0)
+        .filter(b => b.itemId === cl.itemId && batchUnits(b) > 0 && daysUntil(b.expiry) >= 0)
         .sort((a, b) => a.expiry.localeCompare(b.expiry)); // FEFO: الأقرب انتهاءً يخرج الأول
       for (const b of pool) {
         if (left <= 0) break;
+        if (sellingTablets) {
+          const have = batchUnits(b);
+          const take = Math.min(left, have);
+          if (take <= 0) continue;
+          const rest = have - take;
+          b.qty = Math.floor(rest / tabletsPerStrip);
+          b.tabletRemainder = rest % tabletsPerStrip;
+          left = round2(left - take);
+          cost += take * (b.buyPrice / tabletsPerStrip);
+          allocs.push({ batchId: b.id, qty: take });
+          continue;
+        }
         const take = Math.min(left, b.qty);
         b.qty = round2(b.qty - take);
         left = round2(left - take);
@@ -1029,7 +1060,7 @@ export class Db {
         netTotal: quote.net[lines.length],
         unit: cl.unit ?? 'pack',
         stockUnits: needUnits,
-        unitLabel: cl.unit === 'unit' ? (item.smallUnit || 'وحدة') : item.unit,
+        unitLabel: cl.unit === 'unit' ? (item.smallUnit || 'وحدة') : cl.unit === 'tablet' ? 'قرص' : item.unit,
         allocs,
       });
     }
@@ -1057,7 +1088,9 @@ export class Db {
       const path = doc(db, 'stores', storeId);
       const settingsRef = doc(path, 'settings', SETTINGS_DOC);
       const priorBatches = new Map(st.batches.map(b => [b.id, b]));
-      const changedBatches = batches.filter(b => b.qty !== priorBatches.get(b.id)?.qty)
+      const batchMoved = (b: Batch) => b.qty !== priorBatches.get(b.id)?.qty ||
+        (b.tabletRemainder ?? 0) !== (priorBatches.get(b.id)?.tabletRemainder ?? 0);
+      const changedBatches = batches.filter(batchMoved)
         .map(b => ({ batch: b, ref: doc(path, 'batches', b.id) }));
       const saleId = uid('sale-');
       const saleRef = doc(path, 'invoices', saleId);
@@ -1115,7 +1148,7 @@ export class Db {
           discountApproval.userName, discountApproval.userId, discountApproval.amount,
         )].map(entry => ({ ...entry, id: saleId + '-approval', at: discountApproval.at, invoiceId: saleId, cashierId: input.userId })) : [];
         tx.update(settingsRef, { invoiceSeq: seq + 1 });
-        for (const { batch, ref } of changedBatches) tx.update(ref, { qty: batch.qty });
+        for (const { batch, ref } of changedBatches) tx.update(ref, Db.batchWrite(batch));
         tx.set(saleRef, JSON.parse(JSON.stringify(sale)));
         if (controlled.length && rx) {
           const ids = new Set(controlled.map(line => line.itemId));
@@ -1174,12 +1207,12 @@ export class Db {
       );
       const priorBatches = new Map(st.batches.map(x => [x.id, x]));
       const changed = batches
-        .filter(x => x.qty !== priorBatches.get(x.id)?.qty)
+        .filter(x => x.qty !== priorBatches.get(x.id)?.qty || (x.tabletRemainder ?? 0) !== (priorBatches.get(x.id)?.tabletRemainder ?? 0))
         .map(x => ({ batch: x }));
       if (!this.localEngine) {
         const path = doc(fbDb, 'stores', storeId);
         const b = writeBatch(fbDb);
-        for (const { batch } of changed) b.update(doc(path, 'batches', batch.id), { qty: batch.qty });
+        for (const { batch } of changed) b.update(doc(path, 'batches', batch.id), Db.batchWrite(batch));
         b.set(doc(path, 'invoices', saleId), JSON.parse(JSON.stringify(sale)));
         b.set(doc(path, 'audit', aud.id), JSON.parse(JSON.stringify(aud)));
         await b.commit();
@@ -1191,7 +1224,7 @@ export class Db {
         sales: [sale, ...cur.sales],
         batches: cur.batches.map(x => {
           const hit = changed.find(c => c.batch.id === x.id);
-          return hit ? { ...x, qty: hit.batch.qty } : x;
+          return hit ? { ...x, qty: hit.batch.qty, tabletRemainder: hit.batch.tabletRemainder } : x;
         }),
         audit: [aud, ...cur.audit],
       };
@@ -1390,9 +1423,17 @@ export class Db {
       const perBox = Math.max(1, this.item(l.itemId)?.unitsPerBox ?? 1);
       const stockQty = l.stockUnits ?? (l.qty * perBox);
       const allocs = l.allocs?.length ? l.allocs : (l.batchId ? [{ batchId: l.batchId, qty: stockQty }] : []);
+      const perTablets = Math.max(1, this.item(l.itemId)?.tabletsPerStrip ?? 1);
       for (const a of allocs) {
         const b = batches.find(x => x.id === a.batchId);
-        if (b) b.qty = round2(b.qty + a.qty);
+        if (!b) continue;
+        if (l.unit === 'tablet') {
+          const have = Math.max(0, b.qty) * perTablets + Math.max(0, b.tabletRemainder ?? 0) + a.qty;
+          b.qty = Math.floor(have / perTablets);
+          b.tabletRemainder = have % perTablets;
+        } else {
+          b.qty = round2(b.qty + a.qty);
+        }
       }
     }
     const voided: Sale = {
@@ -1675,8 +1716,15 @@ export class Db {
         batches.push(batch);
       }
       const perBoxR = Math.max(1, this.item(rl.itemId)?.unitsPerBox ?? 1);
-      const stockQty = round2(rl.qty * (line.unit === 'unit' ? 1 : perBoxR));
-      batch.qty = round2(batch.qty + stockQty);
+      if (line.unit === 'tablet') {
+        const perTablets = Math.max(1, this.item(rl.itemId)?.tabletsPerStrip ?? 1);
+        const have = Math.max(0, batch.qty) * perTablets + Math.max(0, batch.tabletRemainder ?? 0) + rl.qty;
+        batch.qty = Math.floor(have / perTablets);
+        batch.tabletRemainder = have % perTablets;
+      } else {
+        const stockQty = round2(rl.qty * (line.unit === 'unit' ? 1 : perBoxR));
+        batch.qty = round2(batch.qty + stockQty);
+      }
       const nowItem = this.item(rl.itemId);
       const refund = this.refundForLine(sale, rl.itemId, prev, rl.qty);
       return {

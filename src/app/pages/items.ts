@@ -7,6 +7,7 @@ import { Item } from '../core/models';
 import { daysUntil, downloadCsv, fmtDate, money, moneyShort, uid } from '../core/util';
 import { ImportResult, parseItemsFile, TEMPLATE_HEADERS, templateCsv } from '../core/item-import';
 import { Icon } from '../shared/icon';
+import { Picker } from '../shared/picker';
 import { Toast } from '../core/toast';
 
 const BLANK: Item = {
@@ -17,7 +18,7 @@ const BLANK: Item = {
 
 @Component({
   selector: 'app-items',
-  imports: [FormsModule, RouterLink, Icon],
+  imports: [FormsModule, RouterLink, Icon, Picker],
   template: `
     <div class="stack">
       <div class="row between wrap">
@@ -46,17 +47,12 @@ const BLANK: Item = {
             <input [ngModel]="query()" (ngModelChange)="query.set($event)" placeholder="ابحث بالاسم التجاري أو المادة الفعالة أو الباركود">
           </div>
           <div class="row wrap" style="gap:8px">
-            <select style="width:auto" [ngModel]="cat()" (ngModelChange)="cat.set($event)">
-              <option value="">كل التصنيفات</option>
-              @for (c of categories(); track c) { <option [value]="c">{{ c }}</option> }
-            </select>
-            <select style="width:auto" [ngModel]="filter()" (ngModelChange)="filter.set($event)">
-              <option value="all">كل الأصناف</option>
-              <option value="low">تحت الحد الأدنى</option>
-              <option value="out">خلص من المخزون</option>
-              <option value="expiring">قرب ينتهي</option>
-              <option value="inactive">أصناف موقوفة</option>
-            </select>
+            <div style="min-width:170px">
+              <app-picker [options]="catOptions()" [value]="cat()" (valueChange)="cat.set($event)" placeholder="التصنيف…" />
+            </div>
+            <div style="min-width:170px">
+              <app-picker [options]="filterOptions" [value]="filter()" (valueChange)="setFilter($event)" placeholder="نوع العرض…" />
+            </div>
           </div>
         </div>
 
@@ -227,16 +223,11 @@ const BLANK: Item = {
               </div>
               <div class="field">
                 <label>الوحدة</label>
-                <select [(ngModel)]="form.unit">
-                  @for (u of units; track u) { <option [value]="u">{{ u }}</option> }
-                </select>
+                <app-picker [options]="unitOptions()" [value]="form.unit || ''" (valueChange)="form.unit = $event" placeholder="الوحدة…" />
               </div>
               <div class="field">
                 <label>الوحدة الصغرى للبيع</label>
-                <select [(ngModel)]="form.smallUnit">
-                  <option value="">— بيتباع بالوحدة الأساسية بس —</option>
-                  @for (u of smallUnits; track u) { <option [value]="u">{{ u }}</option> }
-                </select>
+                <app-picker [options]="smallUnitOptions()" [value]="form.smallUnit || ''" (valueChange)="form.smallUnit = $event" placeholder="الوحدة الصغرى…" />
               </div>
               <div class="field">
                 <label>عدد الوحدات الصغرى في ال{{ form.unit }}</label>
@@ -381,6 +372,24 @@ export class ItemsPage {
   openExpiry = '';
   openQty: number | null = null;
   openBuy: number | null = null;
+
+  catOptions = () => [
+    { value: '', label: 'كل التصنيفات' },
+    ...this.categories().map(c => ({ value: c, label: c })),
+  ];
+  filterOptions = [
+    { value: 'all', label: 'كل الأصناف' },
+    { value: 'low', label: 'تحت الحد الأدنى' },
+    { value: 'out', label: 'خلص من المخزون' },
+    { value: 'expiring', label: 'قرب ينتهي' },
+    { value: 'inactive', label: 'أصناف موقوفة' },
+  ];
+  unitOptions = () => this.units.map(u => ({ value: u, label: u }));
+  smallUnitOptions = () => [
+    { value: '', label: '— بيتباع بالوحدة الأساسية بس —' },
+    ...this.smallUnits.map(u => ({ value: u, label: u })),
+  ];
+  setFilter(v: string) { this.filter.set(v as 'all' | 'low' | 'out' | 'expiring' | 'inactive'); }
 
   units = ['علبة', 'شريط', 'زجاجة', 'أنبوب', 'باكو', 'كيس', 'قطعة', 'بخاخ', 'أمبول'];
   smallUnits = ['قرص', 'كبسولة', 'شريط', 'أمبول', 'مل', 'قطعة'];

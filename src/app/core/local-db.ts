@@ -237,6 +237,25 @@ export class LocalDb {
     return { applied, conflicts };
   }
 
+  /** استبدال كل المستندات بنسخة مسترجعة (استرجاع كامل) */
+  async replaceAll(docs: Array<{ path: string; data: Record<string, unknown> }>): Promise<number> {
+    const tx = this.d.transaction(['docs', 'oplog'], 'readwrite');
+    const store = tx.objectStore('docs');
+    const oplog = tx.objectStore('oplog');
+    store.clear();
+    const hlc = this.hlc.next();
+    for (const d of docs) {
+      const json = JSON.stringify(d.data);
+      store.put({ path: d.path, json, hlc, deviceId: this.deviceId } as StoredDoc);
+      oplog.add({ hlc, deviceId: this.deviceId, path: d.path, json, ts: Date.now(), synced: 0 } as LocalOp);
+    }
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    return docs.length;
+  }
+
   async meta(k: string): Promise<string> {
     const row = (await req(this.d.transaction('meta').objectStore('meta').get(k))) as { k: string; v: string } | undefined;
     return row ? row.v : '';

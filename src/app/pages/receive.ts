@@ -1,9 +1,9 @@
 import { Component, computed, ElementRef, inject, signal, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
-import { parseGs1, matchByGs1 } from '../core/datamatrix';
+import { findReceivingItems } from '../core/receive-search';
+import { ReceiveScanner } from '../shared/receive-scanner';
 import { Item, Supplier } from '../core/models';
 import { Toast } from '../core/toast';
 import { money, todayISO } from '../core/util';
@@ -16,28 +16,25 @@ import { Picker } from '../shared/picker';
  */
 @Component({
   selector: 'app-receive',
-  imports: [FormsModule, RouterLink, Icon, Picker],
+  imports: [FormsModule, Icon, Picker, ReceiveScanner],
   template: `
     <div class="recv">
       <div class="head">
         <h2>استلام أصناف</h2>
-        <a class="btn ghost sm" routerLink="/pos">رجوع للكاشير</a>
       </div>
 
       <section class="card">
         <div class="card-body stack">
           <div class="field">
-            <label>باركود الصنف</label>
+            <label for="receiving-query">اسم الصنف أو الباركود</label>
             <div class="scan-row">
-              <input #barcodeInput
-                [(ngModel)]="barcode"
-                (keydown.enter)="lookup()"
-                placeholder="امسح الباركود أو اكتبه"
-                autocomplete="off"
-                inputmode="numeric">
-              <button class="btn" (click)="lookup()">بحث</button>
+              <input #barcodeInput id="receiving-query"
+                [ngModel]="query()" (ngModelChange)="changeQuery($event)"
+                (keydown.enter)="lookup()" placeholder="اكتب الاسم أو الباركود" autocomplete="off" inputmode="search">
+              <button class="btn" type="button" (click)="lookup()">بحث</button>
+              <button class="btn ghost scan-open" type="button" (click)="openScanner()" aria-label="مسح الباركود بالكاميرا" title="مسح الباركود بالكاميرا"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.2"/></svg></button>
             </div>
-            @if (scanNote()) { <div class="tiny muted" style="margin-top:6px">{{ scanNote() }}</div> }
+            @if (scanNote()) { <div class="tiny muted" role="status" style="margin-top:6px">{{ scanNote() }}</div> }
           </div>
 
           @if (item(); as it) {
@@ -81,7 +78,21 @@ import { Picker } from '../shared/picker';
               <button class="btn" [disabled]="saving()" (click)="save()">تسجيل الاستلام</button>
             </div>
           } @else {
-            <div class="hint tiny muted">امسح باركود الصنف اللي وصل، وبعدها اكتب الكمية. الكمية بتتضاف على المخزون فورًا.</div>
+            @if (results().items.length) {
+              <div class="results" aria-label="نتائج البحث في الأصناف">
+                <div class="tiny muted">{{ results().items.length }} نتيجة. اختار الصنف المطابق للعبوة.</div>
+                @for (hit of results().items.slice(0,20); track hit.id) {
+                  <button type="button" class="result" (click)="chooseResult(hit)">
+                    <b class="small">{{ hit.tradeName }}</b>
+                    <span class="tiny muted">{{ hit.scientificName }} · {{ hit.category }} · {{ hit.unit }}</span>
+                    @if (hit.barcode) { <span class="tiny muted num" dir="ltr">{{ hit.barcode }}</span> }
+                  </button>
+                }
+                @if (results().items.length > 20) { <div class="tiny muted">فيه نتائج أكتر. اكتب الاسم بالتفصيل أو الباركود الكامل.</div> }
+              </div>
+            } @else if (!query().trim()) {
+              <div class="hint tiny muted">اكتب اسم الصنف واختاره من النتائج، أو اكتب أو امسح الباركود الموجود على العبوة.</div>
+            }
           }
         </div>
       </section>
@@ -106,6 +117,7 @@ import { Picker } from '../shared/picker';
           }
         </div>
       </section>
+      @if (scannerOpen()) { <app-receive-scanner (readCode)="onCameraCode($event)" (dismissed)="closeScanner()" /> }
     </div>
   `,
   styles: [`
@@ -114,6 +126,10 @@ import { Picker } from '../shared/picker';
     .head h2{font-size:19px;font-weight:800;margin:0}
     .scan-row{display:flex;gap:8px}
     .scan-row input{flex:1;min-width:0;font-size:16px}
+    .scan-open{flex:0 0 auto;padding-inline:10px}
+    .results{display:grid;gap:6px;max-height:310px;overflow:auto}
+    .result{display:flex;flex-direction:column;align-items:flex-start;gap:3px;width:100%;text-align:start;background:#fff;color:inherit;border:1px solid #dce6e7;border-radius:10px;padding:9px 11px}
+    .result:hover,.result:focus-visible{border-color:#0f766e;background:#f0faf8}
     .picked{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#e6f5f3;border:1px solid #b7e4df;border-radius:12px;padding:10px 12px}
     .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
     @media(max-width:560px){.grid2{grid-template-columns:1fr}}
@@ -132,7 +148,10 @@ export class ReceivePage {
 
   money = money;
   minExpiry = todayISO();
-  barcode = '';
+  query=signal('');
+  scannerOpen=signal(false);
+  private cameraQuery=signal(false);
+  results=computed(()=>findReceivingItems(this.db.items(),this.query(),this.cameraQuery()));
   qty = 1;
   buyPrice = 0;
   batchNo = '';
@@ -159,24 +178,42 @@ export class ReceivePage {
     return new Date(iso).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
   }
 
-  lookup() {
-    const code = (this.barcode || '').trim();
-    if (!code) return;
+  changeQuery(value:string) {
+    this.cameraQuery.set(false);
+    this.query.set(value);
+    this.item.set(null);
+    this.batchNo='';
+    this.expiry='';
     this.scanNote.set('');
-    const items = this.db.items().filter(i => i.active);
-    const gs1 = parseGs1(code);
-    const hit = gs1 ? matchByGs1(gs1, items) : items.find(i => i.barcode === code);
-    if (!hit) {
-      this.item.set(null);
-      this.scanNote.set('مفيش صنف بالباركود ده — اتأكد من الكود أو أضف الصنف الأول');
-      return;
-    }
-    this.pick(hit, gs1);
+  }
+
+  lookup() {
+    if (!this.query().trim()) return;
+    const found=this.results();
+    if(found.exactBarcode&&found.items.length===1) {this.pick(found.items[0],found.gs1);return;}
+    this.item.set(null);
+    this.scanNote.set(found.items.length?(found.exactBarcode?'الباركود مرتبط بأكتر من صنف. اختار المطابق للعبوة.':''):
+      'مفيش صنف مطابق. راجع الاسم أو الباركود.');
+  }
+
+  chooseResult(hit:Item) {
+    const current=this.results();
+    if(current.items.some(i=>i.id===hit.id)) this.pick(hit,current.gs1);
+  }
+
+  openScanner() {if(this.auth.can('receive'))this.scannerOpen.set(true);}
+  closeScanner(){this.scannerOpen.set(false);this.barcodeInput?.nativeElement?.focus();}
+  onCameraCode(value:string) {
+    this.scannerOpen.set(false);
+    this.changeQuery(value);
+    this.cameraQuery.set(true);
+    this.lookup();
   }
 
   private pick(it: Item, gs1?: { batch?: string; expiryAi17?: string } | null) {
     this.item.set(it);
-    this.barcode = it.barcode || '';
+    this.query.set(it.tradeName);
+    this.scanNote.set('');
     this.qty = 1;
     this.buyPrice = this.auth.can('profit') ? it.buyPrice : 0;
     this.batchNo = gs1?.batch || '';
@@ -188,8 +225,7 @@ export class ReceivePage {
 
   clearItem() {
     this.item.set(null);
-    this.barcode = '';
-    this.scanNote.set('');
+    this.changeQuery('');
     setTimeout(() => this.barcodeInput?.nativeElement?.focus(), 0);
   }
 

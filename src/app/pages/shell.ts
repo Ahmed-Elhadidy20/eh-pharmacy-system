@@ -12,7 +12,7 @@ import { roleLabel } from '../core/util';
 import { Icon } from '../shared/icon';
 import { TrialGate } from './trial-gate';
 
-interface NavItem { path: string; label: string; icon: string; roles: Role[]; badge?: number; }
+interface NavItem { path: string; label: string; icon: string; roles: Role[]; permission?: 'receive'; badge?: number; }
 
 @Component({
   selector: 'app-shell',
@@ -111,7 +111,7 @@ interface NavItem { path: string; label: string; icon: string; roles: Role[]; ba
 
       <nav class="bottom-nav">
         @for (n of mobileNav(); track n.path) {
-          <a [routerLink]="n.path" routerLinkActive="active">
+          <a [routerLink]="n.path" routerLinkActive="active" [attr.aria-label]="n.path === '/receive' ? n.label : null">
             <app-icon [name]="n.icon" [size]="21" />
             <span>{{ n.short }}</span>
           </a>
@@ -158,9 +158,12 @@ export class Shell {
   storeName = computed(() => this.db.settings().storeName);
   initial = computed(() => (this.user()?.name || '?').trim().charAt(0));
 
+  private readonly receiveNav:NavItem&{short:string}={path:'/receive',label:'استلام الأصناف',short:'استلام',icon:'truck',roles:[],permission:'receive'};
+
   private allNav: NavItem[] = [
     { path: '/dashboard', label: 'لوحة التحكم', icon: 'dashboard', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
     { path: '/pos', label: 'الكاشير', icon: 'cart', roles: ['admin', 'pharmacist', 'cashier'] },
+    this.receiveNav,
     { path: '/items', label: 'الأصناف والمخزون', icon: 'box', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
     { path: '/invoices', label: 'الفواتير والمرتجعات', icon: 'receipt', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
     { path: '/customers', label: 'العملاء والآجل', icon: 'users', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
@@ -182,7 +185,7 @@ export class Shell {
     if (!r) return [];
     const alerts = this.db.alertSummary().total;
     return this.allNav
-      .filter(n => n.roles.includes(r))
+      .filter(n => n.permission ? this.auth.can(n.permission) : n.roles.includes(r))
       .map(n => n.path === '/alerts' && alerts > 0 ? { ...n, badge: alerts } : n);
   });
 
@@ -191,6 +194,7 @@ export class Shell {
     const base: Array<NavItem & { short: string }> = [
       { path: '/dashboard', label: 'لوحة التحكم', short: 'الرئيسية', icon: 'dashboard', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
       { path: '/pos', label: 'الكاشير', short: 'بيع', icon: 'cart', roles: ['admin', 'pharmacist', 'cashier'] },
+      this.receiveNav,
       { path: '/items', label: 'الأصناف', short: 'الأصناف', icon: 'box', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
       { path: '/invoices', label: 'الفواتير', short: 'الفواتير', icon: 'receipt', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
       { path: '/shifts', label: 'الورديات والدرج', short: 'الوردية', icon: 'clock', roles: ['admin', 'pharmacist', 'cashier'] },
@@ -198,7 +202,7 @@ export class Shell {
       { path: '/settings', label: 'الإعدادات والمستخدمين', short: 'إعدادات', icon: 'settings', roles: ['admin'] },
       { path: '/help', label: 'المساعدة', short: 'مساعدة', icon: 'shield', roles: ['pharmacist', 'cashier', 'viewer'] },
     ];
-    const list = base.filter(b => !!r && b.roles.includes(r));
+    const list = base.filter(b => !!r && (b.permission ? this.auth.can(b.permission) : b.roles.includes(r)));
     return list;
   });
 

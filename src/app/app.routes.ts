@@ -32,6 +32,7 @@ export const routes: Routes = [
       { path: 'audit', canActivate: [permGuard('audit')], loadComponent: () => import('./pages/audit').then(m => m.AuditPage), data: { title: 'سجل الحركات' }, title: 'سجل الحركات | نظام إدارة الصيدلية' },
       { path: 'alerts', loadComponent: () => import('./pages/alerts').then(m => m.AlertsPage), data: { title: 'التنبيهات' }, title: 'التنبيهات | نظام إدارة الصيدلية' },
       { path: 'reports', canActivate: [permGuard('reports')], loadComponent: () => import('./pages/reports').then(m => m.ReportsPage), data: { title: 'التقارير' }, title: 'التقارير | نظام إدارة الصيدلية' },
+      { path: 'help', loadComponent: () => import('./pages/help').then(m => m.HelpPage), data: { title: 'المساعدة' }, title: 'المساعدة | نظام إدارة الصيدلية' },
       { path: 'settings', canActivate: [adminGuard], loadComponent: () => import('./pages/settings').then(m => m.SettingsPage), data: { title: 'الإعدادات والمستخدمين' }, title: 'الإعدادات | نظام إدارة الصيدلية' },
     ],
   },

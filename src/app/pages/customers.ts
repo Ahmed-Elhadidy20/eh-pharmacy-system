@@ -5,13 +5,14 @@ import { Db } from '../core/store';
 import { Customer, PaymentMethod } from '../core/models';
 import { fmtDate, fmtDateTime, money, moneyShort, paymentLabel, uid } from '../core/util';
 import { Icon } from '../shared/icon';
+import { A4Dialog, statementA4Html } from '../shared/a4';
 import { Toast } from '../core/toast';
 
 const BLANK: Customer = { id: '', name: '', phone: '', address: '', notes: '', active: true, createdAt: '' };
 
 @Component({
   selector: 'app-customers',
-  imports: [FormsModule, Icon],
+  imports: [FormsModule, Icon, A4Dialog],
   template: `
     <div class="stack">
       <div class="row between wrap">
@@ -169,9 +170,16 @@ const BLANK: Customer = { id: '', name: '', phone: '', address: '', notes: '', a
               </tbody>
             </table>
           </div>
-          <div class="modal-foot"><button class="btn ghost" (click)="statement.set(null)">إغلاق</button></div>
+          <div class="modal-foot">
+            <button class="btn" (click)="printStatement(c)"><app-icon name="print" [size]="16" /> طباعة كشف الحساب A4</button>
+            <button class="btn ghost" (click)="statement.set(null)">إغلاق</button>
+          </div>
         </div>
       </div>
+    }
+
+    @if (a4(); as h) {
+      <app-a4-dialog [html]="h" title="كشف حساب A4" (close)="a4.set(null)" />
     }
   `,
   styles: [`
@@ -190,6 +198,8 @@ export class CustomersPage {
   private toast = inject(Toast);
 
   money = money;
+  settings = this.db.settings;
+  a4 = signal<string | null>(null);
   moneyShort = moneyShort;
   when = fmtDateTime;
   payLabel = paymentLabel;
@@ -260,4 +270,9 @@ export class CustomersPage {
   }
 
   openStatement(c: Customer) { this.statement.set(c); }
+
+  /** كشف حساب رسمي على A4 يتسلّم للعميل */
+  printStatement(c: Customer) {
+    this.a4.set(statementA4Html(c, this.statementRows(c.id), this.settings()));
+  }
 }

@@ -5,11 +5,12 @@ import { Db } from '../core/store';
 import { Item, Purchase, PurchaseLine } from '../core/models';
 import { fmtDate, fmtDateTime, money, moneyShort, ymd, addDays } from '../core/util';
 import { Icon } from '../shared/icon';
+import { Picker } from '../shared/picker';
 import { Toast } from '../core/toast';
 
 @Component({
   selector: 'app-purchases',
-  imports: [FormsModule, Icon],
+  imports: [FormsModule, Icon, Picker],
   template: `
     <div class="stack">
       <div class="row between wrap">
@@ -92,10 +93,7 @@ import { Toast } from '../core/toast';
             <div class="form-grid">
               <div class="field">
                 <label>المورد *</label>
-                <select [(ngModel)]="supplierId">
-                  <option value="">اختر المورد</option>
-                  @for (s of suppliers(); track s.id) { <option [value]="s.id">{{ s.name }}</option> }
-                </select>
+                <app-picker [options]="supplierOptions()" [value]="supplierId" (valueChange)="supplierId = $event" placeholder="اكتب اسم المورد…" />
               </div>
               <div class="field">
                 <label>رقم فاتورة المورد</label>
@@ -186,6 +184,10 @@ export class PurchasesPage {
 
   creating = signal(false);
   detail = signal<Purchase | null>(null);
+  supplierOptions = () => [
+    { value: '', label: '— بدون مورد —' },
+    ...this.suppliers().map(x => ({ value: x.id, label: x.name })),
+  ];
   supplierId = '';
   supplierInvoice = '';
   lines = signal<PurchaseLine[]>([]);

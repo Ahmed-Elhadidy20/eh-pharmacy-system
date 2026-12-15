@@ -20,7 +20,6 @@ export interface SessionUser {
   trialEndsAt?: string;
   /** اتريط بجوجل درايف بتاع العميل ولا لسه */
   driveLinked?: boolean;
-      deleted?: boolean;
 }
 
 export type Perm =
@@ -84,7 +83,7 @@ export class Auth {
       this.db.writable = false;
       throw new Error('حسابك مش متسجل في قائمة المستخدمين — كلم المدير');
     }
-    const d = snap.data() as { username?: string; name?: string; role?: Role; active?: boolean; storeId?: string; trialEndsAt?: string; driveLinked?: boolean; deleted?: boolean };
+    const d = snap.data() as { username?: string; name?: string; role?: Role; active?: boolean; storeId?: string; trialEndsAt?: string; driveLinked?: boolean };
     if (d.active === false) {
       await signOut(fbAuth);
       this.session.set(null);
@@ -97,12 +96,6 @@ export class Auth {
       this.session.set(null);
       this.db.writable = false;
       throw new Error('حسابك مش مربوط بصيدلية — كلم مدير النظام');
-    }
-    if (d.deleted === true) {
-      await signOut(fbAuth);
-      this.session.set(null);
-      this.db.writable = false;
-      throw new Error('الحساب ده اتحذف — كلم مدير النظام');
     }
     this.db.storeId = storeId;
     const role: Role = d.role ?? 'viewer';

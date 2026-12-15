@@ -21,7 +21,7 @@ service cloud.firestore {
       let role = user.get('role', '');
       let perms = user.get('perms', null);
       let cashier = ['sell', 'receive'];
-      let pharmacist = ['sell', 'receive', 'returns', 'items.edit', 'suppliers.edit', 'reports', 'profit', 'alerts', 'shifts', 'audit', 'void'];
+      let pharmacist = ['sell', 'receive', 'returns', 'items.edit', 'suppliers.edit', 'reports', 'profit', 'alerts', 'shifts', 'audit', 'void', 'dispensing'];
       return signedIn() && user.get('active', false) == true && user.get('deleted', false) == false
         && storeId != '' && user.get('storeId', '') == storeId && (role == 'admin' ||
         ((role == 'cashier' && permission in cashier || role == 'pharmacist' && permission in pharmacist) &&
@@ -103,7 +103,7 @@ service cloud.firestore {
       }
 
       match /invoices/{id} {
-        allow read: if inStore(storeId);
+        allow read: if hasPerm(storeId, 'reports') || hasPerm(storeId, 'returns');
         allow create: if canSellIn(storeId) && request.resource.data.costSchema == 2 && validInvoiceMoney(request.resource.data) && (
           (!requiresDiscountApproval(request.resource.data)
             && !('discountApproval' in request.resource.data)
@@ -115,8 +115,8 @@ service cloud.firestore {
         allow delete: if isAdminIn(storeId);
       }
       match /returns/{id} {
-        allow read: if inStore(storeId);
-        allow create: if canSellIn(storeId);
+        allow read: if hasPerm(storeId, 'reports') || hasPerm(storeId, 'returns');
+        allow create: if hasPerm(storeId, 'returns');
         allow update, delete: if isAdminIn(storeId);
       }
       match /suppliers/{id} {
@@ -139,10 +139,10 @@ service cloud.firestore {
         allow update, delete: if isAdminIn(storeId);
       }
       match /shifts/{id} {
-        allow read: if inStore(storeId);
-        allow create: if canSellIn(storeId);
-        allow update: if isAdminIn(storeId) || canOperateIn(storeId) ||
-          (canSellIn(storeId) && resource.data.userId == request.auth.uid);
+        allow read: if hasPerm(storeId, 'shifts');
+        allow create: if hasPerm(storeId, 'shifts');
+        allow update: if isAdminIn(storeId) ||
+          (hasPerm(storeId, 'shifts') && resource.data.userId == request.auth.uid);
         allow delete: if isAdminIn(storeId);
       }
       match /supplierPayments/{id} {
@@ -184,8 +184,8 @@ service cloud.firestore {
           (docId == 'main' && canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invoiceSeq']));
       }
       match /dispensing/{id} {
-        allow read: if canOperateIn(storeId);
-        allow create: if canOperateIn(storeId)
+        allow read: if hasPerm(storeId, 'dispensing');
+        allow create: if hasPerm(storeId, 'dispensing')
           && request.resource.data.invoiceId == id
           && request.resource.data.pharmacistId is string
           && request.resource.data.patientName is string && request.resource.data.patientName.size() > 0 && request.resource.data.patientName.size() <= 100

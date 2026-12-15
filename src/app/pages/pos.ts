@@ -18,7 +18,7 @@ import { Toast } from '../core/toast';
   imports: [FormsModule, RouterLink, Icon, ReceiptView, A4Dialog, Picker],
   template: `
     <div class="pos">
-      @if (!myShift()) {
+      @if (auth.can('shifts') && !myShift()) {
         <div class="notice no-print" style="flex:1 1 100%;margin:0">
           مفيش وردية مفتوحة على حسابك — البيع هيتم بس الدرج مش هيتحسب في التقفيل.
           <a routerLink="/shifts" style="font-weight:800;text-decoration:underline">افتح وردية</a>
@@ -307,10 +307,10 @@ import { Toast } from '../core/toast';
             <div class="notice" role="status">
               @if (hasControlled()) { السلة فيها دواء مراقب (جدول) — لازم تسجيل روشتة وسجل صرف. }
               @else { السلة فيها صنف يتطلب تسجيل روشتة. }
-              @if (!auth.can('purchases')) { الصرف متاح للمدير أو الصيدلي فقط. }
+              @if (!auth.can('dispensing')) { الصرف متاح للمدير أو الصيدلي فقط. }
               @else { الديمو: استخدم أسماء وهمية فقط. }
             </div>
-            @if (auth.can('purchases')) {
+            @if (auth.can('dispensing')) {
               <label class="field">اسم المريض <input maxlength="100" [(ngModel)]="rx.patientName" autocomplete="off"></label>
               <label class="field">اسم الطبيب <input maxlength="100" [(ngModel)]="rx.prescriberName" autocomplete="off"></label>
               <label class="field">رقم الروشتة <input maxlength="100" [(ngModel)]="rx.prescriptionRef" autocomplete="off"></label>
@@ -319,7 +319,7 @@ import { Toast } from '../core/toast';
           @if (!auth.can('sell')) {
             <div class="notice">حساب العرض التجريبي للقراءة فقط — مش مسموح بالبيع.</div>
           }
-          <button class="btn block" style="margin-top:10px;padding:13px" [disabled]="!cart().length || !auth.can('sell') || saving() || (needsPrescription() && !auth.can('purchases'))" (click)="checkout()">
+          <button class="btn block" style="margin-top:10px;padding:13px" [disabled]="!cart().length || !auth.can('sell') || saving() || (needsPrescription() && !auth.can('dispensing'))" (click)="checkout()">
             @if (saving()) { <span class="spin"></span> } @else {
               <app-icon name="check" [size]="18" /> إتمام البيع — {{ money(total()) }}
             }

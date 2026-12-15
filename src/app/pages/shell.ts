@@ -1,6 +1,6 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
-import { Auth } from '../core/auth';
+import { Auth, type Perm } from '../core/auth';
 import { Db } from '../core/store';
 import { DeviceBackup } from '../core/device-backup';
 import { clearDemoSession } from '../core/demo';
@@ -162,6 +162,7 @@ export class Shell {
     { path: '/dashboard', label: 'لوحة التحكم', icon: 'dashboard', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
     { path: '/pos', label: 'الكاشير', icon: 'cart', roles: ['admin', 'pharmacist', 'cashier'] },
     { path: '/items', label: 'الأصناف والمخزون', icon: 'box', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
+    { path: '/receive', label: 'استلام الأصناف', icon: 'truck', roles: ['admin', 'pharmacist', 'cashier'] },
     { path: '/invoices', label: 'الفواتير والمرتجعات', icon: 'receipt', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
     { path: '/customers', label: 'العملاء والآجل', icon: 'users', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
     { path: '/shifts', label: 'الورديات والدرج', icon: 'clock', roles: ['admin', 'pharmacist', 'cashier'] },
@@ -177,12 +178,22 @@ export class Shell {
     { path: '/settings', label: 'الإعدادات والمستخدمين', icon: 'settings', roles: ['admin'] },
   ];
 
+  private allowsNav(path: string): boolean {
+    const byPath: Record<string, Perm> = {
+      '/dashboard':'reports','/pos':'sell','/receive':'receive','/items':'items.edit','/invoices':'returns',
+      '/customers':'reports','/shifts':'shifts','/insurance':'purchases','/dispensing':'dispensing','/stocktake':'profit',
+      '/purchases':'purchases','/suppliers':'suppliers.edit','/alerts':'alerts','/reports':'reports','/audit':'audit','/settings':'settings',
+    };
+    const needed = byPath[path];
+    return needed ? this.auth.can(needed) : path === '/help';
+  }
+
   nav = computed<NavItem[]>(() => {
     const r = this.auth.role();
     if (!r) return [];
     const alerts = this.db.alertSummary().total;
     return this.allNav
-      .filter(n => n.roles.includes(r))
+      .filter(n => n.roles.includes(r) && this.allowsNav(n.path))
       .map(n => n.path === '/alerts' && alerts > 0 ? { ...n, badge: alerts } : n);
   });
 
@@ -192,13 +203,14 @@ export class Shell {
       { path: '/dashboard', label: 'لوحة التحكم', short: 'الرئيسية', icon: 'dashboard', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
       { path: '/pos', label: 'الكاشير', short: 'بيع', icon: 'cart', roles: ['admin', 'pharmacist', 'cashier'] },
       { path: '/items', label: 'الأصناف', short: 'الأصناف', icon: 'box', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
+      { path: '/receive', label: 'استلام الأصناف', short: 'استلام', icon: 'truck', roles: ['admin', 'pharmacist', 'cashier'] },
       { path: '/invoices', label: 'الفواتير', short: 'الفواتير', icon: 'receipt', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
       { path: '/shifts', label: 'الورديات والدرج', short: 'الوردية', icon: 'clock', roles: ['admin', 'pharmacist', 'cashier'] },
       { path: '/alerts', label: 'التنبيهات', short: 'تنبيهات', icon: 'bell', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
       { path: '/settings', label: 'الإعدادات والمستخدمين', short: 'إعدادات', icon: 'settings', roles: ['admin'] },
       { path: '/help', label: 'المساعدة', short: 'مساعدة', icon: 'shield', roles: ['pharmacist', 'cashier', 'viewer'] },
     ];
-    const list = base.filter(b => !!r && b.roles.includes(r));
+    const list = base.filter(b => !!r && b.roles.includes(r) && this.allowsNav(b.path));
     return list;
   });
 

@@ -21,7 +21,7 @@ import { Picker } from '../shared/picker';
     <div class="recv">
       <div class="head">
         <h2>استلام أصناف</h2>
-        <a class="btn ghost sm" routerLink="/pos">رجوع للكاشير</a>
+        @if (auth.can('sell')) { <a class="btn ghost sm" routerLink="/pos">رجوع للكاشير</a> }
       </div>
 
       <section class="card">
@@ -87,7 +87,7 @@ import { Picker } from '../shared/picker';
       </section>
 
       <section class="card" style="margin-top:12px">
-        <div class="card-head"><h3>استلامات النهاردة</h3><span class="tiny muted">{{ today().length }} حركة</span></div>
+        <div class="card-head"><h3>{{ db.canReadAudit ? 'استلامات النهاردة' : 'استلامات الجلسة دي' }}</h3><span class="tiny muted">{{ today().length }} حركة</span></div>
         <div class="card-body">
           @if (today().length) {
             <div class="log">
@@ -102,7 +102,7 @@ import { Picker } from '../shared/picker';
               }
             </div>
           } @else {
-            <div class="tiny muted">مفيش استلامات مسجلة النهاردة.</div>
+            <div class="tiny muted">{{ db.canReadAudit ? 'مفيش استلامات مسجلة النهاردة.' : 'مفيش استلامات مسجلة في الجلسة دي.' }}</div>
           }
         </div>
       </section>
@@ -152,7 +152,7 @@ export class ReceivePage {
 
   today = computed(() => {
     const day = todayISO();
-    return this.db.auditLog().filter(a => a.action === 'stock.receive' && a.at.slice(0, 10) === day);
+    return this.db.canReadAudit ? this.db.auditLog().filter(a => a.action === 'stock.receive' && a.at.slice(0, 10) === day) : this.db.sessionReceipts();
   });
 
   time(iso: string) {

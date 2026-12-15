@@ -1,6 +1,7 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Auth } from '../core/auth';
+import { allowedPermissions, effectivePermissions, type Perm } from '../core/permissions';
 import { Db } from '../core/store';
 import { DeviceBackup } from '../core/device-backup';
 import { BackupMeta, Role, Settings, User } from '../core/models';
@@ -92,9 +93,9 @@ import { FLAGS } from '../core/flags';
         <div class="card-body" style="border-top:1px solid #e2e8f0">
           <div class="perms small">
             <div><b>مدير:</b> كل حاجة (إعدادات، مستخدمين، حذف أصناف، أرباح)</div>
-            <div><b>صيدلي:</b> بيع، مرتجعات، أصناف، مشتريات، موردين، تقارير وأرباح — من غير إعدادات</div>
-            <div><b>كاشير:</b> بيع ومرتجعات وفواتير وتنبيهات — من غير أسعار شراء أو أرباح</div>
-            <div><b>عرض تجريبي:</b> قراءة فقط لكل الشاشات</div>
+            <div><b>صيدلي:</b> بيع، مرتجعات، أصناف، موردين وتقارير حسب الصلاحيات المحددة، من غير إعدادات</div>
+            <div><b>كاشير:</b> بيع واستلام حسب صلاحيات الحساب، من غير تكلفة أو تقارير أو إعدادات</div>
+            <div><b>عرض فقط:</b> حساب من غير صلاحيات تشغيل</div>
           </div>
         </div>
       </div>
@@ -282,7 +283,26 @@ import { FLAGS } from '../core/flags';
               }
               <div class="field">
                 <label>الدور</label>
-                <app-picker [options]="roleOptions" [value]="f.role" (valueChange)="f.role = asRole($event)" placeholder="الدور…" />
+                @if (f.id === auth.user()?.id) {
+                  <div>{{ role(f.role) }}</div>
+                } @else {
+                  <app-picker [options]="roleOptions" [value]="f.role" (valueChange)="setUserRole(f, asRole($event))" placeholder="الدور…" />
+                }
+              </div>
+              <div class="field">
+                <label>الصلاحيات</label>
+                @if (f.role === 'admin') {
+                  <div class="tiny muted">حساب المدير له كل الصلاحيات.</div>
+                } @else if (f.role === 'viewer') {
+                  <div class="tiny muted">الحساب ده ملوش صلاحيات تشغيل.</div>
+                } @else {
+                  @for (p of allowedPermissions(f.role); track p) {
+                    <label class="row tiny" style="gap:8px">
+                      <input type="checkbox" style="width:auto" [checked]="userHas(f, p)" (change)="toggleUserPermission(f, p, $event)">
+                      {{ permissionLabels[p] }}
+                    </label>
+                  }
+                }
               </div>
               @if (f.id && f.id !== auth.user()?.id) {
                 <label class="row" style="gap:8px;font-weight:600"><input type="checkbox" style="width:auto" [(ngModel)]="f.active"> الحساب نشط</label>
@@ -653,12 +673,29 @@ export class SettingsPage {
     this.toast.show('تم حفظ بيانات الصيدلية', 'ok');
   }
 
+  readonly allowedPermissions = allowedPermissions;
+  readonly permissionLabels: Record<Perm, string> = {
+    sell:'البيع', receive:'استلام الأصناف', returns:'المرتجعات', 'items.edit':'إدارة الأصناف', 'items.delete':'حذف الأصناف',
+    purchases:'المشتريات', 'suppliers.edit':'إدارة الموردين', reports:'التقارير', profit:'سعر الشراء والربح',
+    alerts:'التنبيهات', settings:'الإعدادات', users:'إدارة المستخدمين', shifts:'الورديات', audit:'سجل الحركات', void:'إلغاء الفواتير', dispensing:'صرف الروشتات',
+  };
+  setUserRole(user: User, role: Role) {
+    user.role = role;
+    user.perms = effectivePermissions(role, undefined);
+  }
+  userHas(user: User, permission: Perm): boolean { return effectivePermissions(user.role, user.perms).includes(permission); }
+  toggleUserPermission(user: User, permission: Perm, event: Event) {
+    const current = effectivePermissions(user.role, user.perms);
+    const checked = (event.target as HTMLInputElement).checked;
+    user.perms = effectivePermissions(user.role, checked ? [...current, permission] : current.filter(p => p !== permission));
+  }
+
   openNewUser() {
-    this.userForm.set({ id: '', name: '', username: '', password: '', role: 'cashier' as Role, active: true });
+    this.userForm.set({ id: '', name: '', username: '', password: '', role: 'cashier' as Role, perms: effectivePermissions('cashier', undefined), active: true });
   }
 
   openEditUser(u: User) {
-    this.userForm.set({ ...u, password: '' });
+    this.userForm.set({ ...u, password: '', perms:effectivePermissions(u.role,u.perms) });
   }
 
   openPassword() {
@@ -678,7 +715,7 @@ export class SettingsPage {
           this.toast.show('اسم المستخدم مستخدم بالفعل', 'err');
           return;
         }
-        const err = await this.auth.createUser({ username: f.username, name: f.name, role: f.role, password: f.password });
+        const err = await this.auth.createUser({ username: f.username, name: f.name, role: f.role, password: f.password, perms:f.perms });
         if (err) { this.toast.show(err, 'err'); return; }
         this.toast.show('تم إنشاء المستخدم — يقدر يدخل بالباسورد اللي كتبته', 'ok');
       } else {
@@ -687,7 +724,7 @@ export class SettingsPage {
         const othersActiveAdmins = this.db.users().filter(u => u.id !== f.id && u.role === 'admin' && u.active && !u.deleted).length;
         if (isSelf && f.active === false) { this.toast.show('مينفعش توقف حسابك بنفسك', 'err'); return; }
         if (f.active === false && f.role === 'admin' && othersActiveAdmins === 0) { this.toast.show('لازم يفضل مدير نشط واحد على الأقل', 'err'); return; }
-        const err = await this.auth.updateUserDoc(f.id, { name: f.name.trim(), role: f.role, active: f.active });
+        const err = await this.auth.updateUserDoc(f.id, isSelf ? { name:f.name.trim() } : { name:f.name.trim(), role:f.role, active:f.active, perms:f.perms });
         if (err) { this.toast.show(err, 'err'); return; }
         this.toast.show('تم تحديث بيانات المستخدم', 'ok');
       }

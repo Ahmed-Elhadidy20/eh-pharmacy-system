@@ -161,6 +161,9 @@ export class Db {
   /** مين مسموح له يقرأ المشتريات (أسعار الشراء) وقائمة المستخدمين — نفس قواعد Firestore */
   canReadPurchases = false;
   canReadCost = false;
+  canReadInvoices = true;
+  canReadShifts = true;
+  canDispense = true;
   private readonly batchCosts = signal<ReadonlyMap<string, number>>(new Map());
   private readonly itemCosts = signal<ReadonlyMap<string, number>>(new Map());
   private readonly oldInvoiceCosts = signal<ReadonlyMap<string, PrivateInvoiceCosts>>(new Map());
@@ -247,6 +250,7 @@ export class Db {
   readonly users = computed(() => this.state().users);
   readonly shifts = computed(() => this.state().shifts);
   readonly auditLog = computed(() => this.state().audit);
+  readonly sessionReceipts = signal<AuditEntry[]>([]);
   /** الفواتير السارية (بدون الملغاة) — كل التقارير بتتحسب عليها */
   readonly validSales = computed(() => this.state().sales.filter(s => !s.voided));
   readonly settings = computed(() => this.state().settings);
@@ -276,6 +280,8 @@ export class Db {
     const allowed = (key: ArrayKey) =>
       key === 'purchases' ? this.canReadPurchases
         : ['supplierPayments','supplierReturns','stocktakes'].includes(key) ? this.canReadCost
+        : ['sales','returns'].includes(key) ? this.canReadInvoices
+        : key === 'shifts' ? this.canReadShifts
         : key === 'users' ? this.canReadUsers
           : key === 'audit' ? this.canReadAudit
             : true;
@@ -360,6 +366,8 @@ export class Db {
       if (col === COLLECTIONS.users && !this.canReadUsers) continue;
       if (col === COLLECTIONS.purchases && !this.canReadPurchases) continue;
       if (col === COLLECTIONS.audit && !this.canReadAudit) continue;
+      if ((key === 'sales' || key === 'returns') && !this.canReadInvoices) continue;
+      if (key === 'shifts' && !this.canReadShifts) continue;
       if (['supplierPayments','supplierReturns','stocktakes'].includes(col) && !this.canReadCost) continue;
       const win = WINDOWED[col];
       const colRef = key === 'users'
@@ -939,7 +947,10 @@ export class Db {
       if (code === 'unavailable') throw new Error('الاستلام ما اتسجلش. اتأكد من الاتصال وحاول تاني.');
       throw error;
     }
-    // Firestore listener loads the new quantity. Don't submit through flush a second time.
+    // Listener loads stock. Keep the confirmed event visible for a cashier who cannot read the audit collection.
+    if (!this.canReadAudit && this.storeId === storeId && fbAuth.currentUser?.uid === input.userId) {
+      this.sessionReceipts.update(current => [aud, ...current]);
+    }
   }
 
   /** رصيد افتتاحي: يدخل تشغيلة أولى للصنف من غير فاتورة توريد */
@@ -1093,7 +1104,7 @@ export class Db {
       return !!(item?.prescriptionRequired || item?.controlled);
     });
     const rx = input.prescription;
-    if (controlled.length && (!this.canReadPurchases || !rx ||
+    if (controlled.length && (!this.canDispense || !rx ||
       [rx.patientName, rx.prescriberName, rx.prescriptionRef].some(value => !value.trim() || value.trim().length > 100))) {
       throw new Error('لازم مدير أو صيدلي يسجل اسم المريض والطبيب ورقم الروشتة قبل الصرف.');
     }

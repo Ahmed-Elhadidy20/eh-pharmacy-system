@@ -11,13 +11,13 @@ export const authGuard: CanActivateFn = () => {
 export const adminGuard: CanActivateFn = () => {
   const auth = inject(Auth);
   const router = inject(Router);
-  return auth.can('settings') ? true : router.createUrlTree(['/dashboard']);
+  return auth.can('settings') ? true : router.createUrlTree([auth.homePath()]);
 };
 
 export function permGuard(perm: Perm): CanActivateFn {
   return () => {
     const auth = inject(Auth);
     const router = inject(Router);
-    return auth.can(perm) ? true : router.createUrlTree(['/dashboard']);
+    return auth.can(perm) ? true : router.createUrlTree([auth.homePath()]);
   };
 }

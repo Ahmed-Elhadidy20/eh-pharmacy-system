@@ -7,13 +7,14 @@ import { DiscountMode, discountLimit, quoteDiscounts } from '../core/discounts';
 import { CartLine, Customer, Item, PayLine, PaymentMethod, Sale } from '../core/models';
 import { money, moneyShort, round2 } from '../core/util';
 import { Icon } from '../shared/icon';
+import { Picker } from '../shared/picker';
 import { ReceiptView } from '../shared/receipt';
 import { A4Dialog, invoiceA4Html } from '../shared/a4';
 import { Toast } from '../core/toast';
 
 @Component({
   selector: 'app-pos',
-  imports: [FormsModule, RouterLink, Icon, ReceiptView, A4Dialog],
+  imports: [FormsModule, RouterLink, Icon, ReceiptView, A4Dialog, Picker],
   template: `
     <div class="pos">
       @if (!myShift()) {
@@ -127,10 +128,10 @@ import { Toast } from '../core/toast';
           <div class="row between wrap small" style="margin-top:6px">
             <label for="invoice-discount">خصم الفاتورة بعد خصم الأصناف</label>
             <div class="row">
-              <select aria-label="نوع خصم الفاتورة" [ngModel]="discountMode()" (ngModelChange)="setDiscountMode($event)">
-                <option value="amount">ج.م</option>
-                <option value="percent">٪</option>
-              </select>
+              <div class="disc-mode">
+                <button type="button" [class.on]="discountMode() === 'amount'" (click)="setDiscountMode('amount')">ج.م</button>
+                <button type="button" [class.on]="discountMode() === 'percent'" (click)="setDiscountMode('percent')">٪</button>
+              </div>
               <input id="invoice-discount" class="disc-input num" type="number" min="0" step="0.01"
                 [ngModel]="discount()" (ngModelChange)="discount.set(+$event || 0)">
             </div>
@@ -161,11 +162,7 @@ import { Toast } from '../core/toast';
             <div class="split-box">
               @for (r of rows(); track $index; let i = $index) {
                 <div class="row" style="gap:6px;margin-top:6px">
-                  <select style="width:104px" [ngModel]="r.method" (ngModelChange)="setRowMethod(i, $event)">
-                    <option value="cash">نقدي</option>
-                    <option value="card">بطاقة</option>
-                    <option value="wallet">محفظة</option>
-                  </select>
+                  <div style="width:104px"><app-picker [options]="methodOptions" [value]="r.method" (valueChange)="setRowMethod(i, $event)" placeholder="الدفع…" /></div>
                   <input class="num grow" type="number" min="0" [ngModel]="r.amount" (ngModelChange)="setRowAmount(i, $event)">
                   <button class="icon-btn" (click)="removeRow(i)" aria-label="حذف"><app-icon name="trash" [size]="14" /></button>
                 </div>
@@ -314,6 +311,9 @@ import { Toast } from '../core/toast';
     }
   `,
   styles: [`
+    .disc-mode{display:inline-flex;border:1px solid var(--border);border-radius:9px;overflow:hidden}
+    .disc-mode button{border:none;background:#fff;padding:7px 9px;font-size:12px;font-weight:700;color:#64748b;cursor:pointer}
+    .disc-mode button.on{background:#0f766e;color:#fff}
     .pos{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;width:100%}
     .pos .products{flex:1 1 520px}
     .pos .cart{flex:0 0 360px}
@@ -405,6 +405,12 @@ export class PosPage {
   hasControlled = computed(() => this.cart().some(line => !!this.itemOf(line.itemId)?.controlled));
   cartOpen = signal(false);
   lastSale = signal<Sale | null>(null);
+
+  methodOptions = [
+    { value: 'cash', label: 'نقدي' },
+    { value: 'card', label: 'بطاقة' },
+    { value: 'wallet', label: 'محفظة' },
+  ];
 
   settings = this.db.settings;
   a4 = signal<string | null>(null);

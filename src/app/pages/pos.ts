@@ -8,11 +8,12 @@ import { CartLine, Customer, Item, PayLine, PaymentMethod, Sale } from '../core/
 import { money, moneyShort, round2 } from '../core/util';
 import { Icon } from '../shared/icon';
 import { ReceiptView } from '../shared/receipt';
+import { A4Dialog, invoiceA4Html } from '../shared/a4';
 import { Toast } from '../core/toast';
 
 @Component({
   selector: 'app-pos',
-  imports: [FormsModule, RouterLink, Icon, ReceiptView],
+  imports: [FormsModule, RouterLink, Icon, ReceiptView, A4Dialog],
   template: `
     <div class="pos">
       @if (!myShift()) {
@@ -301,10 +302,15 @@ import { Toast } from '../core/toast';
           </div>
           <div class="modal-foot no-print">
             <button class="btn" (click)="print()"><app-icon name="print" [size]="16" /> طباعة الإيصال</button>
+            <button class="btn ghost" (click)="openA4(lastSale()!)"><app-icon name="print" [size]="16" /> فاتورة A4</button>
             <button class="btn ghost" (click)="closeReceipt()">فاتورة جديدة</button>
           </div>
         </div>
       </div>
+    }
+
+    @if (a4(); as h) {
+      <app-a4-dialog [html]="h" title="فاتورة A4" (close)="a4.set(null)" />
     }
   `,
   styles: [`
@@ -401,6 +407,7 @@ export class PosPage {
   lastSale = signal<Sale | null>(null);
 
   settings = this.db.settings;
+  a4 = signal<string | null>(null);
 
   payments: Array<{ v: PaymentMethod; t: string }> = [
     { v: 'cash', t: 'نقدي' },
@@ -717,6 +724,9 @@ export class PosPage {
   }
 
   print() { window.print(); }
+
+  /** فاتورة رسمية A4 لنفس البيعة */
+  openA4(s: Sale) { this.a4.set(invoiceA4Html(s, this.settings())); }
 
   closeReceipt() {
     this.lastSale.set(null);

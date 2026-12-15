@@ -65,6 +65,10 @@ import { Toast } from '../core/toast';
               <label>رصيد بداية الدرج (جنيه)</label>
               <input class="num" type="number" min="0" [ngModel]="openingFloat()" (ngModelChange)="openingFloat.set(+$event || 0)">
             </div>
+            <div class="field" style="max-width:240px">
+              <label>اكتب اسمك</label>
+              <input [ngModel]="typedName()" (ngModelChange)="typedName.set($event)" placeholder="اسم اللي بيفتح الوردية" autocomplete="off">
+            </div>
             <button class="btn" (click)="openShift()"><app-icon name="plus" [size]="16" /> فتح الوردية</button>
           </div>
         </div>
@@ -287,6 +291,7 @@ export class ShiftsPage {
   Math = Math;
 
   openingFloat = signal(200);
+  typedName = signal('');
   closing = signal<Shift | null>(null);
   counted = signal(0);
   note = signal('');
@@ -318,8 +323,20 @@ export class ShiftsPage {
   openShift() {
     const u = this.auth.user();
     if (!u) return;
+    // اللي بيفتح الوردية لازم يكتب اسمه بإيده، ومطابق لاسم حسابه
+    const typed = this.typedName().trim().replace(/\s+/g, ' ');
+    const mine = (u.name || '').trim().replace(/\s+/g, ' ');
+    if (!typed) {
+      this.toast.show('اكتب اسمك الأول', 'err');
+      return;
+    }
+    if (typed !== mine) {
+      this.toast.show('الاسم مش مطابق لاسم حسابك — اكتب اسمك زي ما هو مسجل', 'err');
+      return;
+    }
     try {
       this.db.openShift(u.id, u.name, +this.openingFloat() || 0);
+      this.typedName.set('');
       this.toast.show('اتفتحت الوردية — ابدأ البيع', 'ok');
     } catch (e) {
       this.toast.show((e as Error).message, 'err');

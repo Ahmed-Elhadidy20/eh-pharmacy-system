@@ -9,6 +9,7 @@ import { fmtDateTime, roleLabel, uid } from '../core/util';
 import { Icon } from '../shared/icon';
 import { Picker } from '../shared/picker';
 import { Toast } from '../core/toast';
+import { FLAGS } from '../core/flags';
 
 @Component({
   selector: 'app-settings',
@@ -202,6 +203,50 @@ import { Toast } from '../core/toast';
         </div>
       </div>
 
+      @if (driveVisible()) {
+        <div class="card">
+          <div class="card-head">
+            <h3>النسخ الاحتياطي على جوجل درايف</h3>
+            <span class="badge" [class.ok]="driveState() === 'linked'" [class.warn]="driveState() !== 'linked'">
+              {{ driveState() === 'linked' ? 'متصل' : (driveState() === 'busy' ? 'بيتم الربط…' : 'غير متصل') }}
+            </span>
+          </div>
+          <div class="card-body stack">
+            @if (driveState() === 'unconfigured') {
+              <div class="tiny muted">مزامنة جوجل مش متظبطة على النسخة دي. كلم الدعم.</div>
+            } @else if (driveState() === 'linked') {
+              <div class="tiny">الحساب المربوط: <b>{{ driveEmail() || '—' }}</b></div>
+              <div class="row wrap" style="gap:8px">
+                <button class="btn sm" [disabled]="busy()" (click)="driveBackupNow()">نسخة الآن على جوجل</button>
+                <button class="btn ghost sm" (click)="openDriveFolder()">افتح مجلد النسخ</button>
+                <button class="btn ghost sm" (click)="unlinkDrive()">فصل الحساب</button>
+              </div>
+              @if (remote().length) {
+                <div class="tiny muted">آخر {{ remote().length }} نسخة على درايف</div>
+                <div class="stack" style="gap:6px">
+                  @for (f of remote(); track f.id) {
+                    <div class="row" style="justify-content:space-between;gap:8px">
+                      <span class="tiny mono" style="direction:ltr">{{ f.name }}</span>
+                      <button class="btn ghost xs" (click)="restoreRemote(f.id)">استرجاع</button>
+                    </div>
+                  }
+                </div>
+              } @else {
+                <div class="tiny muted">مفيش نسخ على درايف لسه — اضغط «نسخة الآن على جوجل».</div>
+              }
+            } @else {
+              <div class="tiny muted">
+                اربط حساب جوجل مرة واحدة، والنسخ هتتحفظ في درايفك في فولدر <b>EH Systems</b> وتقدر ترجعها من أي جهاز.
+              </div>
+              <button class="btn sm" [disabled]="driveState() === 'busy'" (click)="linkDrive()">
+                @if (driveState() === 'busy') { <span class="spin"></span> } @else { اربط جوجل }
+              </button>
+            }
+            @if (driveError()) { <div class="tiny device-warn">{{ driveError() }}</div> }
+          </div>
+        </div>
+      }
+
       <div class="card">
         <div class="card-head"><h3>بيانات العرض التجريبي</h3></div>
         <div class="card-body stack">
@@ -387,6 +432,63 @@ export class SettingsPage {
   when = fmtDateTime;
   restoreTarget = signal<BackupMeta | null>(null);
   restoreImpact = signal<{ at: string; lost: Array<{ label: string; count: number }>; invoices: number; others: number } | null>(null);
+
+  // ---------- ربط جوجل درايف ----------
+  readonly driveVisible = signal(FLAGS.driveLink || new URLSearchParams(location.search).has('drive'));
+  private engine = () => this.db.localEngine;
+  driveState = computed(() => this.engine()?.driveState() ?? 'unconfigured');
+  driveEmail = computed(() => this.engine()?.driveEmail() ?? '');
+  driveError = computed(() => this.engine()?.driveError() ?? '');
+  remote = computed(() => this.engine()?.remoteBackups() ?? []);
+
+  async linkDrive() {
+    const e = this.engine();
+    if (!e) {
+      this.toast.show('مزامنة جوجل متاحة في وضع الجهاز بس', 'err');
+      return;
+    }
+    await e.linkDrive();
+    if (e.driveState() === 'linked') this.toast.show('تم ربط حساب جوجل — النسخ هتتحفظ على درايفك', 'ok');
+    else if (e.driveError()) this.toast.show(e.driveError(), 'err');
+  }
+
+  async unlinkDrive() {
+    const e = this.engine();
+    if (!e) return;
+    await e.unlinkDrive();
+    this.toast.show('اتفصل حساب جوجل — مفيش نسخ هتترفع لحد ما تربطه تاني', 'ok');
+  }
+
+  async driveBackupNow() {
+    await this.makeBackup();
+    await this.engine()?.loadRemote();
+  }
+
+  async openDriveFolder() {
+    const e = this.engine();
+    if (!e) return;
+    try {
+      const url = await e.folderUrl();
+      window.open(url, '_blank', 'noopener');
+    } catch (err) {
+      this.toast.show((err as Error).message, 'err');
+    }
+  }
+
+  async restoreRemote(fileId: string) {
+    const e = this.engine();
+    if (!e) return;
+    if (!confirm('استرجاع النسخة دي هيستبدل كل البيانات الحالية على الجهاز. تكمل؟')) return;
+    this.busy.set(true);
+    try {
+      const res = await e.restoreRemote(fileId);
+      this.toast.show(`اترجعت النسخة: ${res.items} صنف و${res.sales} فاتورة`, 'ok');
+    } catch (err) {
+      this.toast.show((err as Error).message, 'err');
+    } finally {
+      this.busy.set(false);
+    }
+  }
 
   lastBackup = computed(() => this.db.lastBackup() ?? null);
   backupStale = computed(() => {

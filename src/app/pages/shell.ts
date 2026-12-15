@@ -67,6 +67,13 @@ interface NavItem { path: string; label: string; icon: string; roles: Role[]; ba
               <span>التجربة: {{ trialLeft() }} يوم</span>
             </a>
           }
+          @if (db.localMode()) {
+            <span class="sync-chip" [title]="db.localEngine?.bridge.reason() || 'فايربيس شغال'"
+              [style.background]="db.localEngine?.bridge.state() === 'ok' ? '#ecfdf5' : '#fffbeb'"
+              [style.color]="db.localEngine?.bridge.state() === 'ok' ? '#047857' : '#b45309'">
+              {{ db.localEngine?.bridge.state() === 'ok' ? 'سحابة' : 'على الجهاز' }}
+            </span>
+          }
           @if (pendingCount() > 0) {
             <button class="sync-chip" (click)="showPending()" [title]="pendingTitle()">
               <app-icon name="upload" [size]="15" />

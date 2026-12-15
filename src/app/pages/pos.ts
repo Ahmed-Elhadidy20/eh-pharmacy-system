@@ -99,6 +99,7 @@ import { Toast } from '../core/toast';
         }
         <div class="prod-grid">
           @for (i of results(); track i.id) {
+            <div class="prod-wrap">
             <button class="prod" [disabled]="sellable(i.id) <= 0 || !auth.can('sell')" (click)="add(i)">
               <div class="prod-top">
                 <span class="prod-name">{{ i.tradeName }} @if (i.favorite) { <span aria-label="مفضلة">★</span> }</span>
@@ -114,6 +115,12 @@ import { Toast } from '../core/toast';
                 <span class="tiny muted">{{ i.unit }}</span>
               </div>
             </button>
+            @if (i.barcode) {
+              <button class="prod-bc" type="button" (click)="showBarcode(i.id)" [attr.aria-label]="'باركود ' + i.tradeName" title="عرض الباركود">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 5v14M8 5v14M12 5v9M16 5v14M20 5v9"/></svg>
+              </button>
+            }
+            </div>
           } @empty {
             <div class="empty" style="grid-column:1/-1">
               <span class="big">🔍</span>
@@ -408,6 +415,10 @@ import { Toast } from '../core/toast';
     .cust-search{display:flex;align-items:center;gap:6px;border:1px solid #e2e8f0;border-radius:10px;padding:0 10px;color:#64748b;background:#f8fafa}
     .cust-search input{border:none;background:transparent;padding:9px 0;font-size:13px}
     .cust-search input:focus{box-shadow:none}
+    .prod-wrap{position:relative;min-width:0;display:flex}
+    .prod-wrap .prod{flex:1}
+    .prod-bc{position:absolute;top:6px;left:6px;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border:1px solid #e2e8f0;background:#fff;color:#0f766e;border-radius:7px;cursor:pointer;padding:0}
+    .prod-bc:hover{background:#e6f5f3;border-color:#14b8a6}
     .bc-modal{max-width:420px}
     .bc-box{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:10px}
     .bc-box svg{display:block;width:100%;height:96px}

@@ -1985,6 +1985,16 @@ export class Db {
     this.patch({ users });
   }
 
+  /** حذف ناعم: بنقفل الحساب ونعلّمه محذوف — المستند بيفضل زي ما هو (القواعد بتمنع الحذف النهائي) */
+  softDeleteUser(id: string, by: { id: string; name: string }) {
+    const now = new Date().toISOString();
+    const users = this.state().users.map(u => u.id === id
+      ? { ...u, active: false, deleted: true, deletedAt: now, deletedBy: by.name }
+      : u);
+    if (!users.some(u => u.role === 'admin' && !u.deleted)) throw new Error('لازم يفضل مدير واحد على الأقل');
+    this.patch({ users });
+  }
+
   deleteUser(id: string) {
     const users = this.state().users.filter(u => u.id !== id);
     if (!users.some(u => u.role === 'admin')) throw new Error('لازم يفضل مدير واحد على الأقل');

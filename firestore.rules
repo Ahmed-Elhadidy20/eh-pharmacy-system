@@ -22,7 +22,8 @@ service cloud.firestore {
         (activeUser() && myRole() == 'admin' && resource.data.storeId == myStore()));
       allow create: if activeUser() && myRole() == 'admin' && request.resource.data.storeId == myStore();
       allow update: if activeUser() && myRole() == 'admin' && resource.data.storeId == myStore() && request.resource.data.storeId == myStore();
-      allow delete: if false;
+      // الأدمن بس يقدر يحذف مستخدم من نفس متجره — ومينفعش حد يحذف نفسه
+      allow delete: if activeUser() && myRole() == 'admin' && resource.data.storeId == myStore() && request.auth.uid != uid;
     }
 
     match /stores/{storeId} {

@@ -5,13 +5,14 @@ import { Db } from '../core/store';
 import { Supplier } from '../core/models';
 import { fmtDate, moneyShort, uid } from '../core/util';
 import { Icon } from '../shared/icon';
+import { Picker } from '../shared/picker';
 import { Toast } from '../core/toast';
 
 const BLANK: Supplier = { id: '', name: '', phone: '', address: '', notes: '' };
 
 @Component({
   selector: 'app-suppliers',
-  imports: [FormsModule, Icon],
+  imports: [FormsModule, Icon, Picker],
   template: `
     <div class="stack">
       <div class="row between wrap">
@@ -114,11 +115,7 @@ const BLANK: Supplier = { id: '', name: '', phone: '', address: '', notes: '' };
               <div class="field"><label>المبلغ *</label><input class="num" type="number" min="0" [(ngModel)]="payAmount"></div>
               <div class="field">
                 <label>طريقة الدفع</label>
-                <select [(ngModel)]="payMethod">
-                  <option value="cash">نقدي</option>
-                  <option value="card">بطاقة</option>
-                  <option value="wallet">محفظة</option>
-                </select>
+                <app-picker [options]="methodOptions" [value]="payMethod" (valueChange)="payMethod = asMethod($event)" placeholder="طريقة الدفع…" />
               </div>
               <div class="field"><label>ملاحظة</label><input [(ngModel)]="payNote" placeholder="رقم التحويل / إيصال"></div>
             </div>
@@ -142,12 +139,7 @@ const BLANK: Supplier = { id: '', name: '', phone: '', address: '', notes: '' };
             <div class="stack">
               <div class="field">
                 <label>الصنف *</label>
-                <select [(ngModel)]="retItem">
-                  <option value="">اختر صنف</option>
-                  @for (i of items(); track i.id) {
-                    <option [value]="i.id">{{ i.tradeName }} — متاح {{ stockOf(i.id) }}</option>
-                  }
-                </select>
+                <app-picker [options]="itemOptions()" [value]="retItem" (valueChange)="retItem = $event" placeholder="اكتب اسم الصنف…" />
               </div>
               <div class="field"><label>الكمية *</label><input class="num" type="number" min="1" [(ngModel)]="retQty"></div>
               <div class="field"><label>السبب *</label><input [(ngModel)]="retReason" placeholder="منتهي / تالف / زيادة توريد"></div>
@@ -219,6 +211,15 @@ export class SuppliersPage {
   statementOf = signal<Supplier | null>(null);
   saving = signal(false);
   payAmount = 0;
+  asMethod(v: string) { return v as 'cash' | 'card' | 'wallet'; }
+
+  methodOptions = [
+    { value: 'cash', label: 'نقدي' },
+    { value: 'card', label: 'بطاقة' },
+    { value: 'wallet', label: 'محفظة' },
+  ];
+  itemOptions = () => this.items().map(i => ({ value: i.id, label: i.tradeName, hint: `متاح ${this.stockOf(i.id)}` }));
+
   payMethod: 'cash' | 'card' | 'wallet' = 'cash';
   payNote = '';
 

@@ -34,6 +34,9 @@ import { Toast } from '../core/toast';
               placeholder="امسح الباركود أو اكتب اسم الصنف"
               autocomplete="off"
               inputmode="search">
+            <button class="cam-btn" type="button" (click)="openScan()" [disabled]="camBusy()" aria-label="قراءة الباركود بالكاميرا" title="قراءة الباركود بالكاميرا">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.2"/></svg>
+            </button>
             @if (query()) {
               <button class="icon-btn" (click)="query.set('')" aria-label="مسح"><app-icon name="close" [size]="15" /></button>
             }
@@ -47,6 +50,26 @@ import { Toast } from '../core/toast';
           </div>
         </div>
 
+        @if (camOpen()) {
+          <div class="cam-overlay" (click)="closeScan()">
+            <div class="cam-box" (click)="$event.stopPropagation()">
+              <div class="cam-head">
+                <span>وجّه الكاميرا ناحية الباركود</span>
+                <button class="icon-btn" type="button" (click)="closeScan()" aria-label="إغلاق"><app-icon name="close" [size]="16" /></button>
+              </div>
+              <div class="cam-stage">
+                <video #camVideo playsinline muted autoplay></video>
+                <div class="cam-frame"></div>
+                @if (camBusy() && !camError()) { <div class="cam-note">بيقرا…</div> }
+              </div>
+              @if (camError()) {
+                <div class="cam-err">{{ camError() }}</div>
+              } @else {
+                <div class="cam-hint">باركود الأدوية العادي أو كود GS1 DataMatrix</div>
+              }
+            </div>
+          </div>
+        }
         <div class="prod-grid">
           @for (i of results(); track i.id) {
             <button class="prod" [disabled]="sellable(i.id) <= 0 || !auth.can('sell')" (click)="add(i)">
@@ -355,6 +378,18 @@ import { Toast } from '../core/toast';
     .cust-search{display:flex;align-items:center;gap:6px;border:1px solid #e2e8f0;border-radius:10px;padding:0 10px;color:#64748b;background:#f8fafa}
     .cust-search input{border:none;background:transparent;padding:9px 0;font-size:13px}
     .cust-search input:focus{box-shadow:none}
+    .cam-btn{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;flex:0 0 auto;border:none;border-radius:9px;background:#0f766e;color:#fff;cursor:pointer}
+    .cam-btn:disabled{opacity:.5}
+    .cam-overlay{position:fixed;inset:0;z-index:80;background:rgba(8,20,20,.72);display:flex;align-items:center;justify-content:center;padding:12px}
+    .cam-box{width:100%;max-width:420px;background:#0b1416;border-radius:16px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.4)}
+    .cam-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;color:#e2e8f0;font-size:13px;font-weight:700}
+    .cam-head .icon-btn{color:#e2e8f0}
+    .cam-stage{position:relative;background:#000;aspect-ratio:4/3;overflow:hidden}
+    .cam-stage video{width:100%;height:100%;object-fit:cover;display:block}
+    .cam-frame{position:absolute;left:8%;right:8%;top:26%;bottom:26%;border:2px solid rgba(20,184,166,.95);border-radius:12px;box-shadow:0 0 0 2000px rgba(0,0,0,.28)}
+    .cam-note{position:absolute;bottom:8px;left:0;right:0;text-align:center;color:#99f6e4;font-size:11.5px}
+    .cam-hint{padding:9px 12px;color:#94a3b8;font-size:11.5px;text-align:center}
+    .cam-err{padding:10px 12px;color:#fecaca;background:#450a0a;font-size:12.5px;line-height:1.6}
     .cust-list{position:absolute;inset-inline:0;top:calc(100% + 4px);background:#fff;border:1px solid #e2e8f0;border-radius:12px;box-shadow:0 12px 28px -12px rgba(15,23,42,.35);z-index:20;max-height:220px;overflow:auto}
     .cust-item{display:flex;flex-direction:column;gap:2px;width:100%;text-align:right;background:#fff;border:none;border-bottom:1px solid #f1f5f9;padding:9px 12px;font-family:inherit;font-size:13px;cursor:pointer}
     .cust-item:hover{background:#f0fbf9}
@@ -379,6 +414,15 @@ export class PosPage {
   private toast = inject(Toast);
 
   @ViewChild('searchInput') searchInput?: ElementRef<HTMLInputElement>;
+  @ViewChild('camVideo') camVideo?: ElementRef<HTMLVideoElement>;
+
+  camOpen = signal(false);
+  camBusy = signal(false);
+  camError = signal('');
+  private camStream: MediaStream | null = null;
+  private camTimer: number | null = null;
+  private camControls: { stop: () => void } | null = null;
+  private camDone = false;
 
   money = money;
   moneyShort = moneyShort;
@@ -547,6 +591,106 @@ export class PosPage {
   sellable(id: string) { return this.db.sellableStockOf(id); }
   expiredQty(id: string) { return this.db.expiredStockOf(id); }
   nameOf(id: string) { return this.db.item(id)?.tradeName ?? id; }
+
+  // ---------- قراءة الباركود بالكاميرا ----------
+  // مسارين للفك: BarcodeDetector لو المتصفح فيها (أندرويد)، وإلا ZXing متجمّع مع البيلد —
+  // مفيش أي تحميل من النت وقت التشغيل، فالقراءة شغالة أوفلاين.
+  async openScan() {
+    if (this.camOpen()) return;
+    this.camError.set('');
+    this.camDone = false;
+    this.camBusy.set(true);
+    this.camOpen.set(true);
+    await new Promise(r => setTimeout(r, 80));
+    const nav = navigator as Navigator & { mediaDevices?: MediaDevices };
+    if (!nav.mediaDevices?.getUserMedia) {
+      this.camBusy.set(false);
+      this.camError.set('المتصفح ده مش بيدعم الكاميرا — اكتب الباركود في خانة البحث');
+      return;
+    }
+    try {
+      this.camStream = await nav.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+    } catch (e) {
+      this.camBusy.set(false);
+      const name = (e as { name?: string })?.name ?? '';
+      this.camError.set(
+        name === 'NotAllowedError' ? 'إذن الكاميرا مرفوض. اسمح للموقع بالكاميرا من إعدادات المتصفح وجرّب تاني'
+        : name === 'NotFoundError' || name === 'OverconstrainedError' ? 'مفيش كاميرا متاحة على الجهاز ده'
+        : name === 'NotReadableError' ? 'الكاميرا مشغولة بتطبيق تاني — اقفله وجرّب'
+        : 'مش قادر أفتح الكاميرا. جرّب تاني أو اكتب الباركود في البحث',
+      );
+      return;
+    }
+    const v = this.camVideo?.nativeElement;
+    if (!v) { this.closeScan(); return; }
+    v.srcObject = this.camStream;
+    try { await v.play(); } catch { /* بعض المتصفحات بتحتاج لمسة أولى */ }
+    this.camBusy.set(false);
+    this.runDetector();
+  }
+
+  private async runDetector() {
+    const w = window as unknown as { BarcodeDetector?: any };
+    if (w.BarcodeDetector) {
+      try {
+        const supported: string[] = await w.BarcodeDetector.getSupportedFormats();
+        const want = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'datamatrix', 'code_128', 'code_39', 'itf'].filter(f => supported.includes(f));
+        const det = new w.BarcodeDetector(want.length ? { formats: want } : undefined);
+        const tick = async () => {
+          if (!this.camOpen() || this.camDone) return;
+          const v = this.camVideo?.nativeElement;
+          if (v && v.readyState >= 2) {
+            try {
+              const codes = await det.detect(v);
+              if (codes && codes.length) { this.onScanned(String(codes[0].rawValue ?? '')); return; }
+            } catch { /* إطار مش مقروء — نكمل */ }
+          }
+          this.camTimer = window.setTimeout(tick, 200);
+        };
+        tick();
+        return;
+      } catch { /* نكمل على ZXing */ }
+    }
+    try {
+      const zx = await import('@zxing/browser');
+      const reader = new zx.BrowserMultiFormatReader();
+      const v = this.camVideo?.nativeElement;
+      if (!v || !this.camStream) return;
+      const controls = await reader.decodeFromStream(this.camStream, v, (res: any) => {
+        if (res && !this.camDone) this.onScanned(res.getText());
+      });
+      this.camControls = controls as unknown as { stop: () => void };
+    } catch {
+      this.camBusy.set(false);
+      this.camError.set('مش قادر أقرا الباركود على المتصفح ده — اكتبه في خانة البحث');
+    }
+  }
+
+  private onScanned(text: string) {
+    const code = (text || '').trim();
+    if (this.camDone) return;
+    this.camDone = true;
+    this.closeScan();
+    if (!code) return;
+    this.query.set(code);
+    this.onEnter();  // نفس مسار الإضافة المستخدم في الكتابة والمسح اليدوي
+    setTimeout(() => this.searchInput?.nativeElement?.focus(), 60);
+  }
+
+  closeScan() {
+    if (this.camTimer !== null) { clearTimeout(this.camTimer); this.camTimer = null; }
+    try { this.camControls?.stop(); } catch { /* ignore */ }
+    this.camControls = null;
+    try { this.camStream?.getTracks().forEach(t => t.stop()); } catch { /* ignore */ }
+    this.camStream = null;
+    const v = this.camVideo?.nativeElement;
+    if (v) { try { v.pause(); } catch { /* ignore */ } v.srcObject = null; }
+    this.camOpen.set(false);
+    this.camBusy.set(false);
+  }
 
   onEnter() {
     const q = this.query().trim();

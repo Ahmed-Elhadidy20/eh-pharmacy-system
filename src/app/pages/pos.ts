@@ -42,6 +42,7 @@ import { Toast } from '../core/toast';
             }
           </div>
           <div class="cats">
+            <a class="chip recv-link" routerLink="/receive" title="استلام أصناف">+ استلام</a>
             <button class="chip" [class.active]="!favoritesOnly() && cat() === ''" (click)="cat.set(''); favoritesOnly.set(false)">الكل</button>
             <button class="chip" [class.active]="favoritesOnly()" (click)="cat.set(''); favoritesOnly.set(true)">المفضلة</button>
             @for (c of categories(); track c) {
@@ -423,6 +424,8 @@ import { Toast } from '../core/toast';
     .bc-box{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:10px}
     .bc-box svg{display:block;width:100%;height:96px}
     .bc-num{text-align:center;font-size:13px;letter-spacing:2px;margin-top:6px;color:#0f172a}
+    .recv-link{display:inline-flex;align-items:center;gap:4px;background:#0f766e;color:#fff;border-color:#0f766e;text-decoration:none;font-weight:800}
+    .recv-link:hover{background:#0b5f59}
     .cam-btn{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;flex:0 0 auto;border:none;border-radius:9px;background:#0f766e;color:#fff;cursor:pointer}
     .cam-btn:disabled{opacity:.5}
     .cam-overlay{position:fixed;inset:0;z-index:80;background:rgba(8,20,20,.72);display:flex;align-items:center;justify-content:center;padding:12px}

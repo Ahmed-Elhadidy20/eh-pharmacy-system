@@ -119,7 +119,6 @@ export class Db {
   localEngine: LocalEngine | null = null;
   readonly localMode = signal(false);
 
-  /** معرّف الجهاز: بيفضل ثابت على المتصفح ده */
   ensureDeviceId(): string {
     let id = localStorage.getItem('eh-device-id') ?? '';
     if (!id) {
@@ -148,7 +147,6 @@ export class Db {
     });
     this.localMode.set(true);
   }
-
 
   private storeCol(name: string) {
     return collection(fbDb, 'stores', this.storeId, name);
@@ -310,9 +308,9 @@ export class Db {
 
   /** مزامنة لحظية: أي تغيير على Firestore (من جهاز تاني) بيوصل هنا فورًا */
   private listen() {
-    if (this.demo) return;
     // الوضع المحلي: مفيش مستمعات Firestore — المزامنة بتيجي من محرك درايف
     if (this.localEngine) return;
+    if (this.demo) return;
     this.unlisten();
     this.listenersOff = false;
     for (const [key, col] of Object.entries(COLLECTIONS) as Array<[ArrayKey, string]>) {
@@ -1093,7 +1091,7 @@ export class Db {
       const date = new Date();
       const tag = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}`;
       const seq = this.nextOfflineSeq(tag);
-      // محلي: رقم فاتورة حقيقي متسلسل على الجهاز. قديمًا: OFF- لحد ما السيرفر ياخد الرقم الرسمي
+      // محلي: رقم فاتورة حقيقي متسلسل على الجهاز
       const invoiceNo = this.localEngine
         ? `INV-${tag}-${String(seq).padStart(4, '0')}`
         : `OFF-${tag}-${String(seq).padStart(4, '0')}`;
@@ -1129,7 +1127,6 @@ export class Db {
         .filter(x => x.qty !== priorBatches.get(x.id)?.qty)
         .map(x => ({ batch: x }));
       if (!this.localEngine) {
-        // المسار القديم (Firestore): طابور أوفلاين بيترفع لوحده لما النت يرجع
         const path = doc(fbDb, 'stores', storeId);
         const b = writeBatch(fbDb);
         for (const { batch } of changed) b.update(doc(path, 'batches', batch.id), { qty: batch.qty });
@@ -1138,7 +1135,6 @@ export class Db {
         await b.commit();
         this.markPending(saleId);
       }
-      // الشاشة تتحدث فورًا من غير ما نستنى أي سيرفر
       const cur = this.state();
       const nextState = {
         ...cur,
@@ -1149,7 +1145,6 @@ export class Db {
         }),
         audit: [aud, ...cur.audit],
       };
-      // محلي: الكتابة على الجهاز في نفس اللحظة (flush → IndexedDB + سجل العمليات)
       if (this.localEngine) this.patch(nextState);
       else this.state.set(nextState);
       return sale;
@@ -2056,6 +2051,29 @@ export class Db {
     const i = users.findIndex(x => x.id === u.id);
     if (i >= 0) users[i] = { ...u };
     else users.push({ ...u, id: u.id || uid('u-') });
+    this.patch({ users });
+  }
+
+  /**
+   * حذف ناعم: بنقفل الحساب ونعلّمه محذوف — المستند بيفضل زي ما هو (القواعد بتمنع الحذف النهائي).
+   * مهم: مجموعة users مش بتتكتب من flush (الحساب الحقيقي في Auth)، فالكتابة هنا مباشرة
+   * بـsetDoc merge زي updateUserDoc بالظبط — وإلا الحذف بيبقى في الذاكرة بس ويرجع بعد reload.
+   */
+  async softDeleteUser(id: string, by: { id: string; name: string }): Promise<void> {
+    const now = new Date().toISOString();
+    const users = this.state().users.map(u => u.id === id
+      ? { ...u, active: false, deleted: true, deletedAt: now, deletedBy: by.name }
+      : u);
+    if (!users.some(u => u.role === 'admin' && !u.deleted)) throw new Error('لازم يفضل مدير واحد على الأقل');
+    if (!this.demo) {
+      try {
+        await setDoc(doc(fbDb, 'users', id), { deleted: true, deletedAt: now, deletedBy: by.name, active: false }, { merge: true });
+      } catch (e) {
+        const msg = (e as { code?: string; message?: string })?.code || (e as Error)?.message || '';
+        throw new Error(msg.includes('permission') ? 'مقدرتش أحذف — السيرفر رفض العملية (صلاحيات)' : 'مقدرتش أحذف — الكتابة على السيرفر فشلت');
+      }
+    }
+    // الحالة بتتغير بعد نجاح الكتابة بس، عشان الصف مايختفيش وهو لسه موجود
     this.patch({ users });
   }
 

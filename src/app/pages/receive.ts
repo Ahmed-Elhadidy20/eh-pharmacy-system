@@ -54,17 +54,19 @@ import { Picker } from '../shared/picker';
                 <label>استلمت كام؟ ({{ it.unit }})</label>
                 <input class="num" type="number" min="1" step="1" [(ngModel)]="qty" (keydown.enter)="save()">
               </div>
-              <div class="field">
-                <label>سعر الشراء للوحدة</label>
-                <input class="num" type="number" min="0" step="0.01" [(ngModel)]="buyPrice">
-              </div>
+              @if (auth.can('profit')) {
+                <div class="field">
+                  <label>سعر الشراء للوحدة</label>
+                  <input class="num" type="number" min="0" step="0.01" [(ngModel)]="buyPrice">
+                </div>
+              }
               <div class="field">
                 <label>رقم التشغيلة</label>
                 <input [(ngModel)]="batchNo" placeholder="B1234">
               </div>
               <div class="field">
-                <label>تاريخ الانتهاء</label>
-                <input type="date" [(ngModel)]="expiry">
+                <label>تاريخ الانتهاء (مطلوب)</label>
+                <input type="date" required [min]="minExpiry" [(ngModel)]="expiry">
               </div>
               <div class="field" style="grid-column:1/-1">
                 <label>المورد (اختياري)</label>
@@ -73,7 +75,9 @@ import { Picker } from '../shared/picker';
             </div>
 
             <div class="row between" style="margin-top:4px">
-              <div class="tiny muted">القيمة: <b class="num">{{ money(qty * buyPrice) }}</b></div>
+              @if (auth.can('profit')) {
+                <div class="tiny muted">القيمة: <b class="num">{{ money(qty * buyPrice) }}</b></div>
+              }
               <button class="btn" [disabled]="saving()" (click)="save()">تسجيل الاستلام</button>
             </div>
           } @else {
@@ -127,6 +131,7 @@ export class ReceivePage {
   @ViewChild('barcodeInput') barcodeInput?: ElementRef<HTMLInputElement>;
 
   money = money;
+  minExpiry = todayISO();
   barcode = '';
   qty = 1;
   buyPrice = 0;
@@ -162,20 +167,22 @@ export class ReceivePage {
     const gs1 = parseGs1(code);
     const hit = gs1 ? matchByGs1(gs1, items) : items.find(i => i.barcode === code);
     if (!hit) {
+      this.item.set(null);
       this.scanNote.set('مفيش صنف بالباركود ده — اتأكد من الكود أو أضف الصنف الأول');
       return;
     }
     this.pick(hit, gs1);
   }
 
-  private pick(it: Item, gs1?: { batch?: string; expiry?: string } | null) {
+  private pick(it: Item, gs1?: { batch?: string; expiryAi17?: string } | null) {
     this.item.set(it);
     this.barcode = it.barcode || '';
     this.qty = 1;
-    this.buyPrice = it.buyPrice;
+    this.buyPrice = this.auth.can('profit') ? it.buyPrice : 0;
     this.batchNo = gs1?.batch || '';
-    this.expiry = gs1?.expiry || '';
-    if (gs1?.batch) this.scanNote.set('اتقرأت التشغيلة والصلاحية من الكود — راجعهم قبل التسجيل');
+    this.expiry = gs1?.expiryAi17 || '';
+    this.supplierId.set('');
+    if (this.expiry) this.scanNote.set('اتقرأ تاريخ الصلاحية من الباركود، راجعه مع العبوة قبل التسجيل');
     setTimeout(() => this.barcodeInput?.nativeElement?.blur(), 0);
   }
 
@@ -188,7 +195,8 @@ export class ReceivePage {
 
   save() {
     const it = this.item();
-    if (!it) return;
+    if (!it || this.saving() || !this.auth.can('receive')) return;
+    if (!this.expiry) { this.toast.show('اكتب تاريخ الصلاحية من العبوة الأول', 'err'); return; }
     if (!(this.qty > 0)) { this.toast.show('اكتب كمية أكبر من صفر', 'err'); return; }
     this.saving.set(true);
     try {
@@ -198,7 +206,7 @@ export class ReceivePage {
         batchNo: this.batchNo,
         expiry: this.expiry,
         supplierId: this.supplierId() || undefined,
-        buyPrice: Number(this.buyPrice) || it.buyPrice,
+        ...(this.auth.can('profit') ? { buyPrice: Number(this.buyPrice) } : {}),
         userName: this.auth.user()?.name ?? '',
         userId: this.auth.user()?.id ?? '',
       });

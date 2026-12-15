@@ -167,6 +167,10 @@ tbody tr:last-child td{border-bottom:none}
 /* شبكة أمان: أي عنصر بيتعدى العرض ما يزحّقش الصفحة كلها (بدون ما يكسر sticky) */
 html{overflow-x:clip}
 
+/* ممنوع تحديد النص في النظام — الحقول بس اللي بتتقبل تحديد */
+*{user-select:none;-webkit-user-select:none}
+input,textarea,select,[contenteditable="true"],[contenteditable=""]{user-select:text!important;-webkit-user-select:text!important}
+
 /* الموبايل: الجداول العريضة بتتمرر جوه الكارت — الصفحة نفسها ما تتكسرش */
 @media(max-width:980px){
   .card,.modal-body{overflow-x:auto}

@@ -6,6 +6,7 @@ import { Db } from '../core/store';
 import { DiscountMode, discountLimit, quoteDiscounts } from '../core/discounts';
 import { CartLine, Customer, Item, PayLine, PaymentMethod, Sale } from '../core/models';
 import { money, moneyShort, round2 } from '../core/util';
+import { parseGs1, matchByGs1 } from '../core/datamatrix';
 import { Icon } from '../shared/icon';
 import { Picker } from '../shared/picker';
 import { ReceiptView } from '../shared/receipt';
@@ -30,7 +31,7 @@ import { Toast } from '../core/toast';
             <input #searchInput
               [(ngModel)]="query"
               (keydown.enter)="onEnter()"
-              placeholder="امسح الباركود أو اكتب اسم الصنف / المادة الفعالة…"
+              placeholder="امسح الباركود أو اكتب اسم الصنف"
               autocomplete="off"
               inputmode="search">
             @if (query()) {
@@ -323,16 +324,16 @@ import { Toast } from '../core/toast';
     .search-wrap{display:flex;align-items:center;gap:8px;background:#f8fafa;border:1px solid #e2e8f0;border-radius:12px;padding:0 12px;color:#64748b}
     .search-wrap input{border:none;background:transparent;padding:12px 0;font-size:15px}
     .search-wrap input:focus{box-shadow:none}
-    .cats{display:flex;gap:6px;overflow:auto;padding-bottom:2px}
+    .cats{display:flex;flex-wrap:wrap;gap:6px;overflow:visible;padding-bottom:2px}
     .chip{border:1px solid #e2e8f0;background:#fff;border-radius:999px;padding:5px 11px;font-size:12px;font-weight:600;color:#475569;cursor:pointer;white-space:nowrap}
     .chip.active{background:#0f766e;border-color:#0f766e;color:#fff}
-    .prod-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
-    .prod{display:flex;flex-direction:column;gap:4px;text-align:right;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:11px 12px;cursor:pointer;min-height:104px;font-family:inherit;transition:border-color .15s,transform .05s}
+    .prod-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;min-width:0}
+    .prod{display:flex;flex-direction:column;gap:4px;text-align:right;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:11px 12px;cursor:pointer;min-height:104px;font-family:inherit;transition:border-color .15s,transform .05s;min-width:0;overflow:hidden}
     .prod:hover:not(:disabled){border-color:#14b8a6;box-shadow:0 6px 18px -12px rgba(15,118,110,.5)}
     .prod:active:not(:disabled){transform:scale(.99)}
     .prod:disabled{opacity:.55;cursor:not-allowed}
-    .prod-top{display:flex;justify-content:space-between;gap:6px;align-items:flex-start}
-    .prod-name{font-size:13px;font-weight:700;line-height:1.35}
+    .prod-top{display:flex;justify-content:space-between;gap:6px;align-items:flex-start;min-width:0}
+    .prod-name{font-size:13px;font-weight:700;line-height:1.35;min-width:0;overflow-wrap:anywhere}
     .prod-price{font-size:15px;font-weight:800;color:#0f766e}
     .ellipsis{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .cart{position:sticky;top:78px;display:flex;flex-direction:column;max-height:calc(100vh - 96px);min-width:0}
@@ -369,7 +370,7 @@ import { Toast } from '../core/toast';
       .close-m{display:inline-flex}
       .cart-fab{display:flex;position:fixed;bottom:74px;inset-inline:12px;z-index:45;align-items:center;justify-content:space-between;background:#0f766e;color:#fff;border:none;border-radius:14px;padding:12px 16px;font-weight:800;font-family:inherit;font-size:14px;box-shadow:0 12px 26px -10px rgba(15,118,110,.9)}
     }
-    @media(max-width:560px){.prod-grid{grid-template-columns:1fr 1fr}.prod{min-height:98px}.prod-name{font-size:12.5px}}
+    @media(max-width:560px){.prod-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.prod{min-height:98px;padding:9px 10px}.prod-name{font-size:12px;line-height:1.3}.prod-price{font-size:13.5px}}
   `],
 })
 export class PosPage {
@@ -550,6 +551,18 @@ export class PosPage {
   onEnter() {
     const q = this.query().trim();
     if (!q) return;
+    // كود تتبع دوائي (DataMatrix): بيجيب الصنف بالـGTIN وبيقرا التشغيلة والصلاحية والسيريال
+    const gs1 = parseGs1(q);
+    if (gs1) {
+      const hit = matchByGs1(gs1, this.db.items().filter(i => i.active));
+      if (!hit) {
+        this.toast.show('الكود ده مش مطابق لأي صنف في النظام — راجع الباركود', 'err');
+        return;
+      }
+      this.add(hit, gs1);
+      this.query.set('');
+      return;
+    }
     const exact = this.db.items().find(i => i.barcode === q && i.active);
     const target = exact ?? this.results()[0];
     if (target) {
@@ -560,7 +573,7 @@ export class PosPage {
     }
   }
 
-  add(i: Item) {
+  add(i: Item, scanned?: { batch: string; expiry: string; serial: string }) {
     if (!this.auth.can('sell')) return;
     if (this.sellable(i.id) <= 0) {
       const exp = this.expiredQty(i.id);
@@ -568,15 +581,28 @@ export class PosPage {
       return;
     }
     const cur = this.cart();
+    const scan = scanned && (scanned.batch || scanned.expiry || scanned.serial)
+      ? { scannedBatch: scanned.batch || undefined, scannedExpiry: scanned.expiry || undefined, serial: scanned.serial || undefined }
+      : {};
+    if (scanned) {
+      // تنبيه لو صلاحية العلبة مختلفة عن اللي في النظام — منع بيع منتهي محفوظ زي ما هو
+      const mine = this.db.batchesOf(i.id);
+      const same = mine.find(b => (b.batchNo || '').trim() === (scanned.batch || '').trim());
+      if (same && scanned.expiry && same.expiry && same.expiry !== scanned.expiry) {
+        this.toast.show(`صلاحية العلبة (${scanned.expiry}) مختلفة عن المسجلة (${same.expiry}) — راجع التشغيلة`, 'err');
+      } else if (!same && scanned.batch) {
+        this.toast.show(`تشغيلة ${scanned.batch} مش مسجلة للصنف ده — اتسجلت على الفاتورة للمراجعة`, 'ok');
+      }
+    }
     const found = cur.find(l => l.itemId === i.id);
     if (found) {
       if (found.qty + 1 > this.maxQty(i.id, found.unit)) { this.toast.show(`المتاح الصالح من «${i.tradeName}» ${this.maxQty(i.id, found.unit)} ${this.unitLabel(found)} بس`, 'err'); return; }
       this.cart.set(cur.map(l => l.itemId === i.id ? { ...l, qty: l.qty + 1 } : l));
     } else {
       if (this.maxQty(i.id, 'pack') <= 0 && (i.unitsPerBox ?? 1) > 1) {
-        this.cart.set([...cur, { itemId: i.id, qty: 1, price: this.unitPriceOf(i.id), discount: 0, unit: 'unit' }]);
+        this.cart.set([...cur, { itemId: i.id, qty: 1, price: this.unitPriceOf(i.id), discount: 0, unit: 'unit', ...scan }]);
       } else {
-        this.cart.set([...cur, { itemId: i.id, qty: 1, price: i.sellPrice, discount: 0, unit: 'pack' }]);
+        this.cart.set([...cur, { itemId: i.id, qty: 1, price: i.sellPrice, discount: 0, unit: 'pack', ...scan }]);
       }
     }
   }

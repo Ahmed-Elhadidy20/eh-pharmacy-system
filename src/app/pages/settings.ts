@@ -9,6 +9,7 @@ import { fmtDateTime, roleLabel, uid } from '../core/util';
 import { Icon } from '../shared/icon';
 import { Picker } from '../shared/picker';
 import { Toast } from '../core/toast';
+import { FLAGS } from '../core/flags';
 
 @Component({
   selector: 'app-settings',
@@ -62,16 +63,16 @@ import { Toast } from '../core/toast';
           <button class="btn sm" (click)="openNewUser()"><app-icon name="plus" [size]="15" /> مستخدم جديد</button>
         </div>
         <div class="table-wrap">
-          <table>
-            <thead><tr><th>الاسم</th><th>اسم المستخدم</th><th>الدور</th><th>الحالة</th><th>ملاحظة</th><th></th></tr></thead>
+          <table class="users-table">
+            <thead><tr><th>الاسم</th><th class="u-user">اسم المستخدم</th><th>الدور</th><th>الحالة</th><th class="u-note">ملاحظة</th><th></th></tr></thead>
             <tbody>
               @for (u of users(); track u.id) {
                 <tr>
                   <td style="font-weight:600">{{ u.name }}</td>
-                  <td class="num tiny">{{ u.username }}</td>
+                  <td class="num tiny u-user">{{ u.username }}</td>
                   <td><span class="badge brand">{{ role(u.role) }}</span></td>
                   <td>@if (u.active) { <span class="badge ok">نشط</span> } @else { <span class="badge">موقوف</span> }</td>
-                  <td class="tiny muted">{{ u.id === auth.user()?.id ? 'الحساب الحالي' : '—' }}</td>
+                  <td class="tiny muted u-note">{{ u.id === auth.user()?.id ? 'الحساب الحالي' : '—' }}</td>
                   <td class="nowrap">
                     <button class="icon-btn" (click)="openEditUser(u)" title="تعديل"><app-icon name="edit" [size]="15" /></button>
                     @if (u.id === auth.user()?.id) {
@@ -80,6 +81,7 @@ import { Toast } from '../core/toast';
                       <button class="icon-btn" [style.color]="u.active ? '#b45309' : '#0f766e'" (click)="toggleActive(u)" [title]="u.active ? 'إيقاف الحساب' : 'تفعيل الحساب'">
                         <app-icon [name]="u.active ? 'alert' : 'check'" [size]="15" />
                       </button>
+                      <button class="icon-btn" style="color:#b91c1c" (click)="askDeleteUser(u)" title="حذف المستخدم"><app-icon name="trash" [size]="15" /></button>
                     }
                   </td>
                 </tr>
@@ -201,6 +203,50 @@ import { Toast } from '../core/toast';
         </div>
       </div>
 
+      @if (driveVisible()) {
+        <div class="card">
+          <div class="card-head">
+            <h3>النسخ الاحتياطي على جوجل درايف</h3>
+            <span class="badge" [class.ok]="driveState() === 'linked'" [class.warn]="driveState() !== 'linked'">
+              {{ driveState() === 'linked' ? 'متصل' : (driveState() === 'busy' ? 'بيتم الربط…' : 'غير متصل') }}
+            </span>
+          </div>
+          <div class="card-body stack">
+            @if (driveState() === 'unconfigured') {
+              <div class="tiny muted">مزامنة جوجل مش متظبطة على النسخة دي. كلم الدعم.</div>
+            } @else if (driveState() === 'linked') {
+              <div class="tiny">الحساب المربوط: <b>{{ driveEmail() || '—' }}</b></div>
+              <div class="row wrap" style="gap:8px">
+                <button class="btn sm" [disabled]="busy()" (click)="driveBackupNow()">نسخة الآن على جوجل</button>
+                <button class="btn ghost sm" (click)="openDriveFolder()">افتح مجلد النسخ</button>
+                <button class="btn ghost sm" (click)="unlinkDrive()">فصل الحساب</button>
+              </div>
+              @if (remote().length) {
+                <div class="tiny muted">آخر {{ remote().length }} نسخة على درايف</div>
+                <div class="stack" style="gap:6px">
+                  @for (f of remote(); track f.id) {
+                    <div class="row" style="justify-content:space-between;gap:8px">
+                      <span class="tiny mono" style="direction:ltr">{{ f.name }}</span>
+                      <button class="btn ghost xs" (click)="restoreRemote(f.id)">استرجاع</button>
+                    </div>
+                  }
+                </div>
+              } @else {
+                <div class="tiny muted">مفيش نسخ على درايف لسه — اضغط «نسخة الآن على جوجل».</div>
+              }
+            } @else {
+              <div class="tiny muted">
+                اربط حساب جوجل مرة واحدة، والنسخ هتتحفظ في درايفك في فولدر <b>EH Systems</b> وتقدر ترجعها من أي جهاز.
+              </div>
+              <button class="btn sm" [disabled]="driveState() === 'busy'" (click)="linkDrive()">
+                @if (driveState() === 'busy') { <span class="spin"></span> } @else { اربط جوجل }
+              </button>
+            }
+            @if (driveError()) { <div class="tiny device-warn">{{ driveError() }}</div> }
+          </div>
+        </div>
+      }
+
       <div class="card">
         <div class="card-head"><h3>بيانات العرض التجريبي</h3></div>
         <div class="card-body stack">
@@ -238,8 +284,11 @@ import { Toast } from '../core/toast';
                 <label>الدور</label>
                 <app-picker [options]="roleOptions" [value]="f.role" (valueChange)="f.role = asRole($event)" placeholder="الدور…" />
               </div>
-              @if (f.id) {
+              @if (f.id && f.id !== auth.user()?.id) {
                 <label class="row" style="gap:8px;font-weight:600"><input type="checkbox" style="width:auto" [(ngModel)]="f.active"> الحساب نشط</label>
+              }
+              @if (f.id && f.id === auth.user()?.id) {
+                <div class="tiny muted">حسابك الحالي — مينفعش توقف حسابك بنفسك.</div>
               }
               <div class="tiny muted">
                 الحساب بيتعمل فعليًا في Firebase Auth مع مستند <code>users/{{ '{' }}uid{{ '}' }}</code> بالدور ده، والقواعد بتقرأ منه.
@@ -319,6 +368,27 @@ import { Toast } from '../core/toast';
         </div>
       </div>
     }
+
+    @if (deleteTarget(); as du) {
+      <div class="overlay" (click)="deleteTarget.set(null)">
+        <div class="modal narrow" (click)="$event.stopPropagation()">
+          <div class="modal-head">
+            <h3>حذف المستخدم</h3>
+            <button class="icon-btn" (click)="deleteTarget.set(null)"><app-icon name="close" [size]="16" /></button>
+          </div>
+          <div class="modal-body">
+            <p class="small">هتحذف حساب <b>{{ du.username }}</b> ({{ du.name }}) نهائيًا. الحذف مش رجوع فيه، والحساب مش هيعرف يدخل النظام بعد كده.</p>
+            <div class="notice" style="background:#fee2e2;border-color:#fecaca;color:#b91c1c">
+              فواتير وحركات المستخدم ده بتفضل في السجل باسمه — اللي بيتمسح هو الحساب بس.
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" style="background:#b91c1c" (click)="confirmDeleteUser()">احذف {{ du.username }}</button>
+            <button class="btn ghost" (click)="deleteTarget.set(null)">إلغاء</button>
+          </div>
+        </div>
+      </div>
+    }
   `,
   styles: [`
     .info-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
@@ -332,6 +402,14 @@ import { Toast } from '../core/toast';
     .perms{display:flex;flex-direction:column;gap:6px;color:#475569}
     .note{background:#f0fbf9;border:1px solid #bfe6e2;border-radius:12px;padding:12px;color:#0b5f59}
     td .icon-btn{width:30px;height:30px;margin-inline-start:4px}
+    /* على الموبايل: الأزرار لازم تبان من غير سحب أفقي — بنشيل الأعمدة الثانوية ونقلل الحشو */
+    @media(max-width:620px){
+      .users-table{width:100%;table-layout:auto}
+      .users-table th.u-user,.users-table td.u-user,.users-table th.u-note,.users-table td.u-note{display:none}
+      .users-table th,.users-table td{padding-left:5px;padding-right:5px;font-size:12px}
+      .users-table td .icon-btn{width:28px;height:28px;margin-inline-start:1px}
+      .users-table td .badge{font-size:10.5px;padding:2px 6px}
+    }
     @media(max-width:640px){.info-grid{grid-template-columns:1fr}}
   `],
 })
@@ -343,7 +421,7 @@ export class SettingsPage {
 
   role = roleLabel;
   settings = this.db.settings;
-  users = this.db.users;
+  users = computed(() => this.db.users().filter(u => !u.deleted));
   editingStore = signal(false);
   storeForm: Settings = { ...this.db.settings() };
   userForm = signal<User | null>(null);
@@ -354,6 +432,63 @@ export class SettingsPage {
   when = fmtDateTime;
   restoreTarget = signal<BackupMeta | null>(null);
   restoreImpact = signal<{ at: string; lost: Array<{ label: string; count: number }>; invoices: number; others: number } | null>(null);
+
+  // ---------- ربط جوجل درايف ----------
+  readonly driveVisible = signal(FLAGS.driveLink || new URLSearchParams(location.search).has('drive'));
+  private engine = () => this.db.localEngine;
+  driveState = computed(() => this.engine()?.driveState() ?? 'unconfigured');
+  driveEmail = computed(() => this.engine()?.driveEmail() ?? '');
+  driveError = computed(() => this.engine()?.driveError() ?? '');
+  remote = computed(() => this.engine()?.remoteBackups() ?? []);
+
+  async linkDrive() {
+    const e = this.engine();
+    if (!e) {
+      this.toast.show('مزامنة جوجل متاحة في وضع الجهاز بس', 'err');
+      return;
+    }
+    await e.linkDrive();
+    if (e.driveState() === 'linked') this.toast.show('تم ربط حساب جوجل — النسخ هتتحفظ على درايفك', 'ok');
+    else if (e.driveError()) this.toast.show(e.driveError(), 'err');
+  }
+
+  async unlinkDrive() {
+    const e = this.engine();
+    if (!e) return;
+    await e.unlinkDrive();
+    this.toast.show('اتفصل حساب جوجل — مفيش نسخ هتترفع لحد ما تربطه تاني', 'ok');
+  }
+
+  async driveBackupNow() {
+    await this.makeBackup();
+    await this.engine()?.loadRemote();
+  }
+
+  async openDriveFolder() {
+    const e = this.engine();
+    if (!e) return;
+    try {
+      const url = await e.folderUrl();
+      window.open(url, '_blank', 'noopener');
+    } catch (err) {
+      this.toast.show((err as Error).message, 'err');
+    }
+  }
+
+  async restoreRemote(fileId: string) {
+    const e = this.engine();
+    if (!e) return;
+    if (!confirm('استرجاع النسخة دي هيستبدل كل البيانات الحالية على الجهاز. تكمل؟')) return;
+    this.busy.set(true);
+    try {
+      const res = await e.restoreRemote(fileId);
+      this.toast.show(`اترجعت النسخة: ${res.items} صنف و${res.sales} فاتورة`, 'ok');
+    } catch (err) {
+      this.toast.show((err as Error).message, 'err');
+    } finally {
+      this.busy.set(false);
+    }
+  }
 
   lastBackup = computed(() => this.db.lastBackup() ?? null);
   backupStale = computed(() => {
@@ -547,11 +682,40 @@ export class SettingsPage {
         if (err) { this.toast.show(err, 'err'); return; }
         this.toast.show('تم إنشاء المستخدم — يقدر يدخل بالباسورد اللي كتبته', 'ok');
       } else {
+        // حماية من القفل الدائري: مينفعش توقف حسابك، ومينفعش توقف آخر مدير نشط
+        const isSelf = f.id === this.auth.user()?.id;
+        const othersActiveAdmins = this.db.users().filter(u => u.id !== f.id && u.role === 'admin' && u.active && !u.deleted).length;
+        if (isSelf && f.active === false) { this.toast.show('مينفعش توقف حسابك بنفسك', 'err'); return; }
+        if (f.active === false && f.role === 'admin' && othersActiveAdmins === 0) { this.toast.show('لازم يفضل مدير نشط واحد على الأقل', 'err'); return; }
         const err = await this.auth.updateUserDoc(f.id, { name: f.name.trim(), role: f.role, active: f.active });
         if (err) { this.toast.show(err, 'err'); return; }
         this.toast.show('تم تحديث بيانات المستخدم', 'ok');
       }
       this.userForm.set(null);
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  deleteTarget = signal<User | null>(null);
+
+  askDeleteUser(u: User) {
+    if (u.id === this.auth.user()?.id) { this.toast.show('مينفعش تحذف حسابك', 'err'); return; }
+    const otherActiveAdmins = this.db.users().filter(x => x.id !== u.id && x.role === 'admin' && x.active && !x.deleted).length;
+    if (u.role === 'admin' && otherActiveAdmins === 0) { this.toast.show('مينفعش تحذف آخر مدير نشط', 'err'); return; }
+    this.deleteTarget.set(u);
+  }
+
+  async confirmDeleteUser() {
+    const u = this.deleteTarget();
+    if (!u) return;
+    this.saving.set(true);
+    try {
+      await this.db.softDeleteUser(u.id, { id: this.auth.user()?.id ?? '', name: this.auth.user()?.name ?? '' });
+      this.deleteTarget.set(null);
+      this.toast.show(`اتحذف حساب ${u.username}`, 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message || 'مقدرتش أحذف المستخدم', 'err');
     } finally {
       this.saving.set(false);
     }

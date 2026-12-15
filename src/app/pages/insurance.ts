@@ -5,9 +5,10 @@ import { Db } from '../core/store';
 import { Auth } from '../core/auth';
 import { Toast } from '../core/toast';
 import { money, round2 } from '../core/util';
+import { Picker } from '../shared/picker';
 
 @Component({
-  selector: 'app-insurance', imports: [FormsModule],
+  selector: 'app-insurance', imports: [FormsModule, Picker],
   template: `
     <section class="stack">
       <h1>التعاقدات والتأمين</h1>
@@ -36,8 +37,8 @@ import { money, round2 } from '../core/util';
       </div>
       <form class="card card-pad stack" (ngSubmit)="saveClaim()">
         <h3>مسودة مطالبة</h3>
-        <label class="field">الجهة<select name="plan" [(ngModel)]="planId" required><option value="">اختر الجهة</option>@for (p of plans(); track p.id) { <option [value]="p.id">{{ p.name }}</option> }</select></label>
-        <label class="field">الفاتورة<select name="invoice" [(ngModel)]="invoiceId" required><option value="">اختر الفاتورة</option>@for (s of invoices(); track s.id) { <option [value]="s.id">{{ s.invoiceNo }} · {{ money(s.total) }}</option> }</select></label>
+        <div class="field">الجهة<app-picker [options]="planOptions()" [value]="planId" (valueChange)="planId = $event" placeholder="اكتب اسم الجهة…" /></div>
+        <div class="field">الفاتورة<app-picker [options]="invoiceOptions()" [value]="invoiceId" (valueChange)="invoiceId = $event" placeholder="اكتب رقم الفاتورة…" /></div>
         <div class="row between small"><span>أساس المطالبة (صافي الفاتورة)</span><b class="num">{{ money(basis()) }}</b></div>
         <div class="row between small"><span>تحمل الجهة / تحمل العميل</span><b>{{ planPercent() }}٪ / {{ planCoPay() }}٪</b></div>
         <div class="row between small"><span>قيمة الجهة قبل الحد الأقصى</span><b class="num">{{ money(insurerEstimate()) }}</b></div>
@@ -72,6 +73,9 @@ export class InsurancePage {
   name = '';
   percent: number | null = null;
   maxLimit: number | null = null;
+  planOptions = () => this.plans().map(p => ({ value: p.id, label: p.name }));
+  invoiceOptions = () => this.invoices().map(x => ({ value: x.id, label: `${x.invoiceNo} · ${this.money(x.total)}` }));
+
   planId = '';
   invoiceId = '';
 

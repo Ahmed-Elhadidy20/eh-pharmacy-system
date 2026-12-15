@@ -1,7 +1,6 @@
 import { computed, Injectable, signal } from '@angular/core';
 import { collection, doc, Firestore, getDoc, getDocs, setDoc, onSnapshot, orderBy, limit, query, runTransaction, Unsubscribe, where, writeBatch } from 'firebase/firestore';
 import { fbAuth, fbDb } from './firebase';
-import { DEMO_STORE_ID, isDemoSession, readDemoSnapshot, writeDemoSnapshot } from './demo';
 import { DiscountMode, discountLimit, quoteDiscounts, refundAmount } from './discounts';
 import { buildSeed, SEED_VERSION } from './seed';
 import {
@@ -61,45 +60,7 @@ function writePendingIds(ids: string[]): void {
 
 @Injectable({ providedIn: 'root' })
 export class Db {
-  /**
-   * وضع الديمو: النظام كامل ببيانات جاهزة، وكل كتابة بتفضل في جلسة التاب بس.
-   * مفيش أي قراءة أو كتابة على Firestore في الوضع ده.
-   */
-  readonly demo = isDemoSession();
-
-  private state = signal<DbState>(this.demo ? (readDemoSnapshot()?.state ?? buildSeed()) : buildSeed());
-
-  /** بيانات الديمو اللي مش جزء من DbState (صرف الروشتات، التأمين، النسخ) */
-  private demoDispensing: DispensingRecord[] = [];
-  private demoPlans: InsurancePlan[] = [];
-  private demoClaims: DraftClaim[] = [];
-  private demoBackups: Array<{ meta: BackupMeta; payload: string }> = [];
-
-  constructor() {
-    if (!this.demo) return;
-    const snap = readDemoSnapshot();
-    this.storeId = DEMO_STORE_ID;
-    this.writable = true;
-    this.canReadPurchases = true;
-    this.canReadUsers = true;
-    this.canReadAudit = true;
-    this.demoDispensing = (snap?.dispensing ?? []) as DispensingRecord[];
-    this.demoPlans = (snap?.plans ?? []) as InsurancePlan[];
-    this.demoClaims = (snap?.claims ?? []) as DraftClaim[];
-    this.demoBackups = (snap?.backups ?? []) as Array<{ meta: BackupMeta; payload: string }>;
-    if (this.demoBackups.length) this.backups.set(this.demoBackups.map(b => b.meta));
-  }
-
-  /** حفظ حالة الديمو في جلسة التاب (بتتمسح أول ما الزائر يخرج أو يقفل التاب) */
-  private demoSave(st: DbState): void {
-    writeDemoSnapshot({
-      state: st,
-      dispensing: this.demoDispensing,
-      plans: this.demoPlans,
-      claims: this.demoClaims,
-      backups: this.demoBackups,
-    });
-  }
+  private state = signal<DbState>(buildSeed());
 
   /** آخر نسخة اتكتبت على Firestore (عشان نكتب الفرق بس) */
   private written: Record<string, Map<string, string>> = {};
@@ -187,11 +148,6 @@ export class Db {
 
   // ---------- التحميل من Firestore ----------
   async loadAll(): Promise<void> {
-    if (this.demo) {
-      // الديمو مش محتاج سيرفر — البيانات جاهزة في الذاكرة
-      this.ready.set(true);
-      return;
-    }
     const entries = Object.entries(COLLECTIONS) as Array<[ArrayKey, string]>;
     const allowed = (key: ArrayKey) =>
       key === 'purchases' ? this.canReadPurchases
@@ -268,7 +224,6 @@ export class Db {
 
   /** مزامنة لحظية: أي تغيير على Firestore (من جهاز تاني) بيوصل هنا فورًا */
   private listen() {
-    if (this.demo) return;
     this.unlisten();
     this.listenersOff = false;
     for (const [key, col] of Object.entries(COLLECTIONS) as Array<[ArrayKey, string]>) {
@@ -338,7 +293,6 @@ export class Db {
    * ده أكبر بند في فاتورة الخطة المجانية. أول ما التاب يرجع يشتغل، المزامنة ترجع لوحدها.
    */
   watchVisibility() {
-    if (this.demo) return;
     if (this.visibilityWatched || typeof document === 'undefined') return;
     this.visibilityWatched = true;
     document.addEventListener('visibilitychange', () => {
@@ -371,7 +325,6 @@ export class Db {
 
   /** تحميل دفعة أقدم من مجموعة كبيرة (فواتير/سجل) */
   async loadOlder(col: 'invoices' | 'audit'): Promise<number> {
-    if (this.demo) return 0;
     const win = WINDOWED[col];
     if (!win) return 0;
     const oldest = this.loadedFrom[col];
@@ -398,7 +351,6 @@ export class Db {
 
   /** ضمان إن كل بيانات الفترة دي محمّلة قبل أي حساب (تقارير مثلًا) */
   async ensureRange(col: 'invoices' | 'audit', fromISO: string): Promise<void> {
-    if (this.demo) return;
     const win = WINDOWED[col];
     if (!win) return;
     const oldest = this.loadedFrom[col];
@@ -450,10 +402,6 @@ export class Db {
 
   /** بيكتب الفرق بين الحالة الحالية وآخر نسخة اتكتبت (مش كل حاجة كل مرة) */
   private flush(st: DbState, force = false) {
-    if (this.demo) {
-      this.demoSave(st);
-      return;
-    }
     if (!this.writable) return;
 
     const target = this.snapshotMaps(st);
@@ -780,6 +728,43 @@ export class Db {
     return { items: created, batches: batched };
   }
 
+  /**
+   * تحديث أسعار جماعي من ملف: كل صنف بيتسجل في سجل الحركات بقيمته القديمة والجديدة
+   * (قبل/بعد) + سطر ملخّص للعملية كلها.
+   */
+  updatePrices(
+    updates: Array<{ itemId: string; newPrice: number; newBuyPrice?: number | null }>,
+    userName: string,
+    userId: string,
+  ): { changed: number } {
+    if (!updates.length) return { changed: 0 };
+    const st = this.state();
+    const byId = new Map(updates.map(u => [u.itemId, u]));
+    const audit: AuditEntry[] = [];
+    let changed = 0;
+    const items = st.items.map(it => {
+      const u = byId.get(it.id);
+      if (!u) return it;
+      const sell = round2(u.newPrice);
+      const buy = u.newBuyPrice === null || u.newBuyPrice === undefined ? it.buyPrice : round2(u.newBuyPrice);
+      if (Math.abs(it.sellPrice - sell) < 0.005 && Math.abs(it.buyPrice - buy) < 0.005) return it;
+      changed++;
+      audit.push(this.makeAudit(
+        'item.price', 'item', it.tradeName,
+        `سعر البيع: ${it.sellPrice} → ${sell} · سعر الشراء: ${it.buyPrice} → ${buy}`,
+        userName, userId,
+      ));
+      return { ...it, sellPrice: sell, buyPrice: buy };
+    });
+    if (!changed) return { changed: 0 };
+    const summary = this.makeAudit(
+      'items.price.bulk', 'item', 'تحديث أسعار من ملف',
+      `${changed} صنف اتغيّر سعره`, userName, userId,
+    );
+    this.commit({ ...st, items, audit: [summary, ...audit, ...st.audit] });
+    return { changed };
+  }
+
   deleteItem(id: string) {
     // إخفاء الصنف بدل حذف تاريخه
     const items = this.state().items.map(i => i.id === id ? { ...i, active: false } : i);
@@ -912,10 +897,6 @@ export class Db {
       throw new Error('المتبقي على العميل لازم يكون آجل على عميل مسجل — اختر عميل أو خليه يدفع الكل');
     }
     const payment: PaymentMethod = creditPart > 0 ? 'credit' : (pays[0]?.method ?? 'cash');
-
-    if (this.demo) {
-      return this.demoSell({ st, batches, lines, subtotal, discount, total, pays, payment, paid, tendered, input, controlled, rx });
-    }
 
     const write = (db: Firestore, manager?: { userId: string; userName: string }): Promise<Sale> => {
       if (this.storeId !== storeId || !this.writable) throw new Error('الجلسة اتغيرت. راجع السلة وسجّل الدخول تاني.');
@@ -1063,89 +1044,12 @@ export class Db {
     return this.withOffline(() => write(fbDb), writeOffline);
   }
 
-  /**
-   * البيع في وضع الديمو: نفس حساب الفاتورة، بس الكتابة على الذاكرة بدل Firestore.
-   * رقم الفاتورة بيتاخد من عداد الديمو، والكميات بتتخصم من نفس الدفعات اللي اختارها FEFO.
-   */
-  private demoSell(p: {
-    st: DbState;
-    batches: Batch[];
-    lines: SaleLine[];
-    subtotal: number;
-    discount: number;
-    total: number;
-    pays: PayLine[];
-    payment: PaymentMethod;
-    paid: number;
-    tendered: number;
-    input: { customerId?: string; customerName?: string; shiftId?: string; userId: string; userName: string };
-    controlled: CartLine[];
-    rx?: { patientName: string; prescriberName: string; prescriptionRef: string };
-  }): Sale {
-    const { st, batches, lines, subtotal, discount, total, pays, payment, paid, tendered, input, controlled, rx } = p;
-    const date = new Date();
-    const tag = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}`;
-    const seq = Number.isSafeInteger(st.invoiceSeq) && st.invoiceSeq > 0 ? st.invoiceSeq : 1;
-    const invoiceNo = `INV-${tag}-${String(seq).padStart(4, '0')}`;
-    const saleId = uid('sale-');
-    const sale: Sale = {
-      id: saleId,
-      invoiceNo,
-      lines,
-      subtotal,
-      discount,
-      total,
-      payment,
-      paid,
-      change: round2(Math.max(0, tendered - total)),
-      payments: pays,
-      customerName: input.customerId ? this.customer(input.customerId)?.name : (input.customerName?.trim() || undefined),
-      customerId: input.customerId,
-      createdAt: new Date().toISOString(),
-      userId: input.userId,
-      userName: input.userName,
-      status: 'completed',
-      returnedTotal: 0,
-      shiftId: input.shiftId,
-    };
-    const aud = this.makeAudit('sale', 'invoice', invoiceNo,
-      `بيع ${lines.length} صنف بمبلغ ${total} (نسخة تجريبية)` + (discount ? `، خصم ${discount} ج.م` : ''),
-      input.userName, input.userId, total);
-    const prior = new Map(st.batches.map(b => [b.id, b.qty]));
-    const nextBatches = st.batches.map(b => {
-      const after = batches.find(x => x.id === b.id)?.qty;
-      return after !== undefined && after !== prior.get(b.id) ? { ...b, qty: after } : b;
-    });
-    if (controlled.length && rx) {
-      const ids = new Set(controlled.map(line => line.itemId));
-      this.demoDispensing.unshift({
-        id: saleId, invoiceId: saleId, invoiceNo,
-        patientName: rx.patientName.trim(), prescriberName: rx.prescriberName.trim(), prescriptionRef: rx.prescriptionRef.trim(),
-        at: sale.createdAt, pharmacistId: input.userId, pharmacistName: input.userName,
-        lines: lines.filter(line => ids.has(line.itemId)).map(line => ({
-          name: line.name, qty: line.qty, unit: line.unitLabel || 'وحدة',
-          controlled: !!st.items.find(i => i.id === line.itemId)?.controlled,
-        })),
-      });
-    }
-    this.commit({
-      ...st,
-      batches: nextBatches,
-      sales: [sale, ...st.sales],
-      audit: [aud, ...st.audit],
-      invoiceSeq: seq + 1,
-    });
-    return sale;
-  }
-
   async dispensingRecords(): Promise<DispensingRecord[]> {
-    if (this.demo) return this.demoDispensing.slice(0, 100);
     const records = await getDocs(query(this.storeCol('dispensing'), orderBy('at', 'desc'), limit(100)));
     return records.docs.map(d => d.data() as DispensingRecord);
   }
 
   async insuranceRecords(): Promise<{ plans: InsurancePlan[]; claims: DraftClaim[] }> {
-    if (this.demo) return { plans: this.demoPlans.slice(), claims: this.demoClaims.slice() };
     const [plans, claims] = await Promise.all([
       getDocs(query(this.storeCol('insurancePlans'), orderBy('name'), limit(100))),
       getDocs(query(this.storeCol('insuranceClaims'), orderBy('createdAt', 'desc'), limit(100))),
@@ -1160,38 +1064,14 @@ export class Db {
     }
     if (!Number.isFinite(maxLimit) || maxLimit <= 0) throw new Error('اكتب حد أقصى أكبر من صفر للمطالبة.');
     const id = uid('plan-');
-    if (this.demo) {
-      this.demoPlans.push({ id, name: clean, discountPercent: round2(discountPercent), maxLimit: round2(maxLimit) });
-      this.demoSave(this.state());
-      return;
-    }
     await setDoc(this.storeDoc('insurancePlans', id), {
       id, name: clean, discountPercent: round2(discountPercent), maxLimit: round2(maxLimit),
     });
   }
 
   async addInsuranceClaim(planId: string, invoiceId: string) {
-    const userId = fbAuth.currentUser?.uid ?? (this.demo ? 'u-demo' : undefined);
+    const userId = fbAuth.currentUser?.uid;
     if (!planId || !invoiceId || !userId) throw new Error('اختر جهة وفاتورة.');
-    if (this.demo) {
-      const plan = this.demoPlans.find(x => x.id === planId);
-      const sale = this.state().sales.find(x => x.id === invoiceId);
-      if (!plan || !sale || sale.voided) throw new Error('الجهة أو الفاتورة مش متاحة.');
-      if (this.demoClaims.some(c => c.invoiceId === invoiceId)) throw new Error('الفاتورة دي لها مسودة مطالبة بالفعل.');
-      const basis = round2(sale.total - sale.returnedTotal);
-      if (basis <= 0) throw new Error('مفيش مبلغ متبقّي في الفاتورة.');
-      const insurerEstimate = round2(basis * plan.discountPercent / 100);
-      const maxLimit = round2(plan.maxLimit);
-      this.demoClaims.unshift({
-        id: invoiceId, planId, planName: plan.name, discountPercent: plan.discountPercent,
-        coPayPercent: round2(100 - plan.discountPercent), maxLimit,
-        invoiceId, invoiceNo: sale.invoiceNo, basis,
-        insurerEstimate, estimate: round2(Math.min(insurerEstimate, maxLimit)), capped: insurerEstimate > maxLimit,
-        createdAt: new Date().toISOString(), userId,
-      });
-      this.demoSave(this.state());
-      return;
-    }
     const planRef = this.storeDoc('insurancePlans', planId);
     const invoiceRef = this.storeDoc('invoices', invoiceId);
     const claimRef = this.storeDoc('insuranceClaims', invoiceId);
@@ -1786,27 +1666,6 @@ export class Db {
 
   async createBackup(userName: string, userId: string, reason = 'نسخة يومية تلقائية'): Promise<BackupMeta> {
     const payload = this.backupPayload();
-    if (this.demo) {
-      const at = new Date().toISOString();
-      const id = 'bk-' + at.replace(/[-:T.]/g, '').slice(0, 14);
-      const counts: Record<string, number> = {
-        items: this.state().items.length,
-        batches: this.state().batches.length,
-        sales: this.state().sales.length,
-        returns: this.state().returns.length,
-        purchases: this.state().purchases.length,
-        customers: this.state().customers.length,
-        shifts: this.state().shifts.length,
-        audit: this.state().audit.length,
-      };
-      const meta: BackupMeta = { id, at, by: userName, userId, reason, parts: 1, sizeBytes: payload.length, counts };
-      this.demoBackups = [{ meta, payload }, ...this.demoBackups].slice(0, 10);
-      this.backups.set(this.demoBackups.map(b => b.meta));
-      const aud = this.makeAudit('backup.create', 'backup', id,
-        `نسخة احتياطية (تجريبية) ${reason} — ${(payload.length / 1024).toFixed(0)} ك.ب`, userName, userId);
-      this.patch({ audit: [aud, ...this.state().audit] });
-      return meta;
-    }
     const CHUNK = 600000;
     const parts: string[] = [];
     for (let i = 0; i < payload.length; i += CHUNK) parts.push(payload.slice(i, i + CHUNK));
@@ -1840,7 +1699,6 @@ export class Db {
 
   /** نسخة يومية تلقائية: لو آخر نسخة أقدم من 20 ساعة */
   async ensureDailyBackup(userName: string, userId: string): Promise<BackupMeta | null> {
-    if (this.demo) return null;
     if (!this.writable || this.backupRunning) return null;
     const last = this.lastBackup();
     if (last && Date.now() - Date.parse(last.at) < 20 * 3600 * 1000) return null;
@@ -1856,11 +1714,6 @@ export class Db {
   }
 
   async backupPayloadOf(id: string): Promise<string> {
-    if (this.demo) {
-      const hit = this.demoBackups.find(b => b.meta.id === id);
-      if (!hit) throw new Error('مفيش بيانات محفوظة في النسخة دي');
-      return hit.payload;
-    }
     const snap = await getDocs(query(this.storeCol('settings'), where('kind', '==', 'backupPart')));
     const parts = snap.docs
       .map(d => d.data() as { backupId?: string; seq: number; data: string })
@@ -1934,7 +1787,6 @@ export class Db {
       userName, userId);
     next.audit = [aud, ...next.audit];
     this.commit(next);
-    if (this.demo) return;
     // تأكيد إن الكتابة نفذت فعلًا على السيرفر
     if (this.syncError()) throw new Error('الاستعادة ما وصلتش للسيرفر: ' + this.syncError());
   }

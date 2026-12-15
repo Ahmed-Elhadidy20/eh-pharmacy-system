@@ -50,6 +50,33 @@ import { Toast } from '../core/toast';
           </div>
         </div>
 
+        @if (bcItem(); as bci) {
+          <div class="overlay" (click)="bcItem.set(null)">
+            <div class="modal narrow bc-modal" (click)="$event.stopPropagation()">
+              <div class="modal-head">
+                <h3>{{ bci.tradeName }}</h3>
+                <button class="icon-btn" (click)="bcItem.set(null)" aria-label="إغلاق"><app-icon name="close" [size]="16" /></button>
+              </div>
+              <div class="modal-body">
+                @if (bci.barcode) {
+                  <div class="bc-box">
+                    <svg [attr.viewBox]="'0 0 ' + bcView().w + ' 70'" preserveAspectRatio="xMidYMid meet" role="img" [attr.aria-label]="'باركود ' + bci.barcode">
+                      <rect [attr.x]="0" [attr.y]="0" [attr.width]="bcView().w" [attr.height]="70" fill="#fff" />
+                      <path [attr.d]="bcView().d" fill="#0b1416" />
+                    </svg>
+                    <div class="bc-num num">{{ bci.barcode }}</div>
+                  </div>
+                  <p class="tiny muted" style="margin:8px 0 0">صوّر الشاشة أو امسحها بكاميرا جهاز تاني لتجربة القارئ.</p>
+                } @else {
+                  <p class="small">الصنف ده مش متسجل له باركود.</p>
+                }
+              </div>
+              <div class="modal-foot">
+                <button class="btn ghost" (click)="bcItem.set(null)">إغلاق</button>
+              </div>
+            </div>
+          </div>
+        }
         @if (camOpen()) {
           <div class="cam-overlay" (click)="closeScan()">
             <div class="cam-box" (click)="$event.stopPropagation()">
@@ -128,6 +155,9 @@ import { Toast } from '../core/toast';
                 <input class="qty-input num" type="number" min="1" [ngModel]="l.qty" (ngModelChange)="setQty(l.itemId, $event)">
                 <button class="icon-btn" (click)="inc(l.itemId)" aria-label="زيادة"><app-icon name="plus" [size]="14" /></button>
               </div>
+              <button class="icon-btn" style="color:#0f766e" (click)="showBarcode(l.itemId)" aria-label="عرض الباركود" title="عرض الباركود (للمسح من جهاز تاني)">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 5v14M8 5v14M12 5v9M16 5v14M20 5v9"/></svg>
+              </button>
               <button class="icon-btn" style="color:#b91c1c" (click)="remove(l.itemId)" aria-label="حذف"><app-icon name="trash" [size]="15" /></button>
             </div>
             <label class="row between tiny" style="margin:0 0 8px">
@@ -378,6 +408,10 @@ import { Toast } from '../core/toast';
     .cust-search{display:flex;align-items:center;gap:6px;border:1px solid #e2e8f0;border-radius:10px;padding:0 10px;color:#64748b;background:#f8fafa}
     .cust-search input{border:none;background:transparent;padding:9px 0;font-size:13px}
     .cust-search input:focus{box-shadow:none}
+    .bc-modal{max-width:420px}
+    .bc-box{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:10px}
+    .bc-box svg{display:block;width:100%;height:96px}
+    .bc-num{text-align:center;font-size:13px;letter-spacing:2px;margin-top:6px;color:#0f172a}
     .cam-btn{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;flex:0 0 auto;border:none;border-radius:9px;background:#0f766e;color:#fff;cursor:pointer}
     .cam-btn:disabled{opacity:.5}
     .cam-overlay{position:fixed;inset:0;z-index:80;background:rgba(8,20,20,.72);display:flex;align-items:center;justify-content:center;padding:12px}
@@ -415,6 +449,40 @@ export class PosPage {
 
   @ViewChild('searchInput') searchInput?: ElementRef<HTMLInputElement>;
   @ViewChild('camVideo') camVideo?: ElementRef<HTMLVideoElement>;
+
+  bcItem = signal<Item | null>(null);
+
+  showBarcode(itemId: string) {
+    const it = this.db.item(itemId);
+    if (it) this.bcItem.set(it);
+  }
+
+  /** باركود EAN-13 كـ SVG (عشان يتقرأ من الشاشة بجهاز تاني) */
+  bcView = computed(() => {
+    const code = (this.bcItem()?.barcode ?? '').replace(/\D/g, '');
+    if (code.length !== 13) return { w: 95, d: '' };
+    const L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+    const G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+    const R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+    const PAR = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+    const dg = code.split('').map(Number);
+    let bits = '101';
+    const par = PAR[dg[0]];
+    for (let i = 0; i < 6; i++) bits += (par[i] === 'L' ? L : G)[dg[i + 1]];
+    bits += '01010';
+    for (let i = 7; i < 13; i++) bits += R[dg[i]];
+    bits += '101';
+    let d = '';
+    let x = 0;
+    while (x < bits.length) {
+      if (bits[x] !== '1') { x++; continue; }
+      let run = 1;
+      while (x + run < bits.length && bits[x + run] === '1') run++;
+      d += `M${x} 0h${run}v60h-${run}z`;
+      x += run;
+    }
+    return { w: bits.length, d };
+  });
 
   camOpen = signal(false);
   camBusy = signal(false);

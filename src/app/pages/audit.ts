@@ -5,6 +5,7 @@ import { Toast } from '../core/toast';
 import { AuditEntry } from '../core/models';
 import { downloadCsv, fmtDate, fmtDateTime, moneyShort, ymd, addDays } from '../core/util';
 import { Icon } from '../shared/icon';
+import { Picker } from '../shared/picker';
 
 const ACTION_LABELS: Record<string, string> = {
   'sale': 'بيع',
@@ -31,7 +32,7 @@ const ACTION_LABELS: Record<string, string> = {
 
 @Component({
   selector: 'app-audit',
-  imports: [FormsModule, Icon],
+  imports: [FormsModule, Icon, Picker],
   template: `
     <div class="stack">
       <div class="row between wrap">
@@ -57,10 +58,7 @@ const ACTION_LABELS: Record<string, string> = {
             </div>
             <div class="date-field">
               <label>الحركة</label>
-              <select [ngModel]="action()" (ngModelChange)="action.set($event)">
-                <option value="">كل الحركات</option>
-                @for (a of actions(); track a.key) { <option [value]="a.key">{{ a.label }}</option> }
-              </select>
+              <app-picker [options]="actionOptions()" [value]="action()" (valueChange)="action.set($event)" placeholder="نوع الحركة…" />
             </div>
             <div class="date-field">
               <label>من</label>
@@ -144,6 +142,11 @@ export class AuditPage {
   }
 
   query = signal('');
+  actionOptions = () => [
+    { value: '', label: 'كل الحركات' },
+    ...this.actions().map(a => ({ value: a.key, label: a.label })),
+  ];
+
   action = signal('');
   from = signal(ymd(addDays(new Date(), -30)));
   to = signal(ymd(new Date()));

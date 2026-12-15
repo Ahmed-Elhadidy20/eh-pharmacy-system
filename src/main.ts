@@ -9,7 +9,8 @@ bootstrapApplication(App, appConfig)
 // ---------- تشغيل أوفلاين (PWA) ----------
 // الـ Service Worker بيخزّن ملفات النظام عشان يفتح من غير نت.
 // بيشتغل على HTTPS بس، وبيحدّث نفسه لما النت يرجع.
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
+const SW_OK = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+if ('serviceWorker' in navigator && SW_OK) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').then(async () => {
       // نتأكد إن كل ملفات الشاشات اتخزنت، ونطلب تسخين الكاش لو ناقص

@@ -218,6 +218,8 @@ export class Auth {
 
   /** تحديث بيانات مستخدم (الاسم/الدور/التفعيل) — قواعد Firestore بتسمح للأدمن بس */
   async updateUserDoc(uid: string, patch: { name?: string; role?: Role; active?: boolean }): Promise<string | null> {
+    // حماية: محدش يقدر يغيّر حالة التفعيل بتاعت نفسه (وإلا يقفل حسابه ومش يقدر يرجع)
+    if (patch.active !== undefined && uid === this.session()?.id) return 'مينفعش تغيّر حالة حسابك بنفسك';
     if (isDemoSession()) {
       const u = this.db.users().find(x => x.id === uid);
       if (!u) return 'المستخدم غير موجود';

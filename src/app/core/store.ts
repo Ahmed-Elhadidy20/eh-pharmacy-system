@@ -10,6 +10,8 @@ import {
 import { daysUntil, paymentLabel, round2, todayISO, uid, ymd, addDays } from './util';
 import { ImportRow } from './item-import';
 import { LocalEngine } from './local-engine';
+import { DriveLink } from './drive-link';
+import { readFullSnapshot } from './backup-snapshot';
 
 /** اسم كل مجموعة في Firestore مقابل الحقل اللي في الحالة */
 const COLLECTIONS = {
@@ -118,6 +120,64 @@ export class Db {
   /** المحرك: البيانات أصلها على الجهاز. null = الوضع القديم (Firestore) */
   localEngine: LocalEngine | null = null;
   readonly localMode = signal(false);
+
+  // ---------- ربط جوجل درايف في الوضع العادي ----------
+  private driveLinkRef: DriveLink | null = null;
+  /** دور الجلسة الحالية — بيتحدد في auth وقت الدخول؛ الكارت والرفع للمدير بس */
+  sessionRole = '';
+
+  get driveLink(): DriveLink | null {
+    if (this.demo || !this.storeId || this.sessionRole !== 'admin') return null;
+    if (!this.driveLinkRef || this.driveLinkRef.storeId !== this.storeId) {
+      this.driveLinkRef = new DriveLink(this.storeId);
+    }
+    return this.driveLinkRef;
+  }
+
+  resetDriveLink(): void {
+    this.driveLinkRef = null;
+  }
+
+  /** الكارت بيقرأ من المحرك في الوضع المحلي، ومن الربط المستقل في الوضع العادي */
+  get driveApi(): LocalEngine | DriveLink | null {
+    return this.localEngine ?? this.driveLink;
+  }
+
+  /** رفع نسخة على درايف المتجر — النص خام، من غير أي معرفة بالصيغة */
+  async driveUpload(payload: string): Promise<string> {
+    const link = this.driveLink;
+    if (!link) throw new Error('درايف مش متاح في الجلسة دي');
+    return link.backupNow(payload);
+  }
+
+  /**
+   * نسخة كاملة مبنية من المصدر نفسه (كل المستندات)، مش من الحالة المحمّلة في الشاشة.
+   * المنطق نفسه في `backup-snapshot.ts` عشان يتختبر لوحده على الإموليتور.
+   * لو أي قراءة فشلت، أو العدّ المستقل اختلف، أو الجلسة اتغيرت: بنرمي خطأ —
+   * مفيش ملف بيتكتب على إنه نسخة ناجحة.
+   */
+  async fullSnapshotPayload(): Promise<{ payload: string; counts: Record<string, number>; totalReads: number }> {
+    if (this.demo) throw new Error('النسخ على درايف مش متاح في الديمو');
+    if (this.sessionRole !== 'admin') throw new Error('النسخة الكاملة للمدير بس');
+    const storeId = this.storeId;
+    const role = this.sessionRole;
+    const keys = ['items', 'batches', 'sales', 'returns', 'purchases', 'suppliers', 'supplierPayments',
+      'supplierReturns', 'customers', 'customerPayments', 'shifts', 'stocktakes', 'audit'];
+    const res = await readFullSnapshot(fbDb, {
+      storeId,
+      collections: COLLECTIONS as unknown as Record<string, string>,
+      settingsDoc: SETTINGS_DOC,
+      keys,
+    }, () => this.storeId === storeId && this.sessionRole === role);
+    return { payload: res.payload, counts: res.counts, totalReads: res.totalReads };
+  }
+
+  /** تنزيل نسخة كنص خام — من غير أي كتابة على المتجر (الاسترجاع مقفول لحد اعتماد الصيغة) */
+  async driveDownload(fileId: string): Promise<string> {
+    const link = this.driveLink;
+    if (!link) throw new Error('درايف مش متاح في الجلسة دي');
+    return link.download(fileId);
+  }
 
   ensureDeviceId(): string {
     let id = localStorage.getItem('eh-device-id') ?? '';

@@ -47,7 +47,12 @@ interface GisClient {
 interface GisNs {
   accounts: {
     oauth2: {
-      initTokenClient(c: { client_id: string; scope: string; callback: (t: GisToken) => void }): GisClient;
+      initTokenClient(c: {
+        client_id: string;
+        scope: string;
+        callback: (t: GisToken) => void;
+        error_callback?: (e: { type?: string }) => void;
+      }): GisClient;
       revoke(token: string, done?: () => void): void;
     };
   };
@@ -93,25 +98,36 @@ export class DriveClient {
     if (this.token && Date.now() < this.tokenExp - 60000) return this.token;
     const gis = await loadGis();
     return new Promise<string>((resolve, reject) => {
+      let settled = false;
+      const done = (fn: () => void) => { if (settled) return; settled = true; clearTimeout(timer); fn(); };
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const c = gis.accounts.oauth2.initTokenClient({
         client_id: this.cfg.clientId,
         scope: SCOPE,
-        callback: (t) => {
+        callback: (t: GisToken) => {
           if (t.error || !t.access_token) {
-            reject(new Error(t.error || 'مفيش توكن'));
+            done(() => reject(new Error(t.error || 'مفيش توكن')));
             return;
           }
           this.token = t.access_token;
           this.tokenExp = Date.now() + (t.expires_in ?? 3600) * 1000;
-          resolve(t.access_token);
+          done(() => resolve(t.access_token as string));
+        },
+        // من غير الحتة دي: لو المستخدم قفل نافذة جوجل أو رفض، الوعد ما بيتحلش أبدًا
+        // والكارت يفضل واقف على «بيتم الربط…» للأبد
+        error_callback: (e: { type?: string }) => {
+          const t = e?.type ?? '';
+          done(() => reject(new Error(t === 'popup_closed' ? 'اتقفلت نافذة جوجل قبل الموافقة' : 'فشل التفويض من جوجل')));
         },
       });
       if (interactive) {
         c.requestAccessToken({ prompt: 'consent' });
+        // سقف زمني للنافذة التفاعلية كمان، عشان مفيش انتظار لا نهائي
+        timer = setTimeout(() => done(() => reject(new Error('مفيش رد من جوجل — جرّب تاني'))), 180000);
       } else {
         // محاولة صامتة: لو المستخدم وافق قبل كده بترجع توكن من غير شاشة
         c.requestAccessToken({ prompt: '' });
-        setTimeout(() => reject(new Error('التفويض محتاج تدخل من المستخدم')), 8000);
+        timer = setTimeout(() => done(() => reject(new Error('التفويض محتاج تدخل من المستخدم'))), 8000);
       }
     });
   }

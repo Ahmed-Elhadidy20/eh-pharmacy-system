@@ -434,17 +434,25 @@ export class SettingsPage {
   restoreImpact = signal<{ at: string; lost: Array<{ label: string; count: number }>; invoices: number; others: number } | null>(null);
 
   // ---------- ربط جوجل درايف ----------
-  readonly driveVisible = signal(FLAGS.driveLink || new URLSearchParams(location.search).has('drive'));
-  private engine = () => this.db.localEngine;
-  driveState = computed(() => this.engine()?.driveState() ?? 'unconfigured');
-  driveEmail = computed(() => this.engine()?.driveEmail() ?? '');
-  driveError = computed(() => this.engine()?.driveError() ?? '');
-  remote = computed(() => this.engine()?.remoteBackups() ?? []);
+  // الكارت للمدير بس: الكاشير مش بيشوفه ولا يقدر يوصل لرفع/تنزيل النسخ
+  readonly driveVisible = computed(() => this.auth.role() === 'admin' && !!this.db.driveApi &&
+    (FLAGS.driveLink || new URLSearchParams(location.search).has('drive')));
+  // في الوضع المحلي بنقرأ من المحرك، وفي الوضع العادي من ربط الدرايف المستقل (نفس أسماء الدوال)
+  private drive = () => this.db.driveApi;
+  driveState = computed(() => this.drive()?.driveState() ?? 'unconfigured');
+  driveEmail = computed(() => this.drive()?.driveEmail() ?? '');
+  driveError = computed(() => this.drive()?.driveError() ?? '');
+  remote = computed(() => this.drive()?.remoteBackups() ?? []);
+
+  /** التحقق من ربط جوجل بالشبكة (about) — مش من الإيميل المحفوظ */
+  ngOnInit(): void {
+    void this.db.driveApi?.refreshDrive();
+  }
 
   async linkDrive() {
-    const e = this.engine();
+    const e = this.drive();
     if (!e) {
-      this.toast.show('مزامنة جوجل متاحة في وضع الجهاز بس', 'err');
+      this.toast.show('الربط مش متاح في الجلسة دي', 'err');
       return;
     }
     await e.linkDrive();
@@ -453,19 +461,43 @@ export class SettingsPage {
   }
 
   async unlinkDrive() {
-    const e = this.engine();
+    const e = this.drive();
     if (!e) return;
     await e.unlinkDrive();
     this.toast.show('اتفصل حساب جوجل — مفيش نسخ هتترفع لحد ما تربطه تاني', 'ok');
   }
 
   async driveBackupNow() {
-    await this.makeBackup();
-    await this.engine()?.loadRemote();
+    const e = this.drive();
+    if (this.db.localEngine) {
+      // الوضع المحلي: createBackup بيحفظ على الجهاز وبيرفع على درايف
+      await this.makeBackup();
+      await this.db.localEngine.loadRemote();
+      return;
+    }
+    // الوضع العادي: بنرفع نص الحالة على درايف المتجر مباشرة.
+    // مش بنستخدم createBackup هنا لأنها بتكتب وثائق نسخ جوه Firestore — مفيش داعي
+    // نكتب على بيانات تشغيل عشان نرفع نسخة على درايف.
+    this.busy.set(true);
+    try {
+      // نسخة كاملة من المصدر (مش من الحالة المحمّلة) — لو أي قراءة ناقصة بترمي قبل الرفع
+      const { payload, counts } = await this.db.fullSnapshotPayload();
+      const name = await this.db.driveUpload(payload);
+      const at = new Date().toISOString();
+      localStorage.setItem('eh-last-device-backup', at);
+      this.lastDeviceBackup.set(at);
+      const summary = `فواتير ${counts['sales']} · أصناف ${counts['items']} · سجل ${counts['audit']}`;
+      this.toast.show(`اترفعت نسخة على درايفك: ${name} (${(payload.length / 1024).toFixed(0)} ك.ب) — ${summary}`, 'ok');
+    } catch (err) {
+      this.toast.show((err as Error).message, 'err');
+    } finally {
+      this.busy.set(false);
+    }
+    await e?.loadRemote();
   }
 
   async openDriveFolder() {
-    const e = this.engine();
+    const e = this.drive();
     if (!e) return;
     try {
       const url = await e.folderUrl();
@@ -476,12 +508,17 @@ export class SettingsPage {
   }
 
   async restoreRemote(fileId: string) {
-    const e = this.engine();
+    const e = this.drive();
     if (!e) return;
+    if (!this.db.localEngine) {
+      // مسار الاسترجاع في الوضع العادي مقفول لحد اعتماد الصيغة والتحقق من التحويل
+      this.toast.show('الاسترجاع من درايف هيتفتح بعد اعتماد صيغة النسخة والتحقق منها', 'err');
+      return;
+    }
     if (!confirm('استرجاع النسخة دي هيستبدل كل البيانات الحالية على الجهاز. تكمل؟')) return;
     this.busy.set(true);
     try {
-      const res = await e.restoreRemote(fileId);
+      const res = await this.db.localEngine.restoreRemote(fileId);
       this.toast.show(`اترجعت النسخة: ${res.items} صنف و${res.sales} فاتورة`, 'ok');
     } catch (err) {
       this.toast.show((err as Error).message, 'err');

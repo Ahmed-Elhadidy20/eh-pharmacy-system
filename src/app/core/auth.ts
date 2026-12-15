@@ -112,6 +112,8 @@ export class Auth {
     }
     this.db.storeId = storeId;
     const role: Role = d.role ?? 'viewer';
+    this.db.sessionRole = role;
+    this.db.resetDriveLink();
     this.session.set({
       id: u.uid,
       username: d.username || (u.email ?? '').split('@')[0],
@@ -160,6 +162,8 @@ export class Auth {
     this.db.unlisten();
     this.session.set(null);
     this.db.writable = false;
+    this.db.sessionRole = '';
+    this.db.resetDriveLink();
   }
 
   /** الأدمن ينشئ حساب جديد: مستخدم في Firebase Auth (تطبيق ثانوي) + مستند users/{uid} */

@@ -149,6 +149,7 @@ export class Db {
     this.localMode.set(true);
   }
 
+
   private storeCol(name: string) {
     return collection(fbDb, 'stores', this.storeId, name);
   }
@@ -826,6 +827,43 @@ export class Db {
       `${created} صنف و${batched} تشغيلة افتتاحية`, input.userName, input.userId);
     this.commit({ ...st, items, batches, audit: [aud, ...st.audit] });
     return { items: created, batches: batched };
+  }
+
+  /**
+   * تحديث أسعار جماعي من ملف: كل صنف بيتسجل في سجل الحركات بقيمته القديمة والجديدة
+   * (قبل/بعد) + سطر ملخّص للعملية كلها.
+   */
+  updatePrices(
+    updates: Array<{ itemId: string; newPrice: number; newBuyPrice?: number | null }>,
+    userName: string,
+    userId: string,
+  ): { changed: number } {
+    if (!updates.length) return { changed: 0 };
+    const st = this.state();
+    const byId = new Map(updates.map(u => [u.itemId, u]));
+    const audit: AuditEntry[] = [];
+    let changed = 0;
+    const items = st.items.map(it => {
+      const u = byId.get(it.id);
+      if (!u) return it;
+      const sell = round2(u.newPrice);
+      const buy = u.newBuyPrice === null || u.newBuyPrice === undefined ? it.buyPrice : round2(u.newBuyPrice);
+      if (Math.abs(it.sellPrice - sell) < 0.005 && Math.abs(it.buyPrice - buy) < 0.005) return it;
+      changed++;
+      audit.push(this.makeAudit(
+        'item.price', 'item', it.tradeName,
+        `سعر البيع: ${it.sellPrice} → ${sell} · سعر الشراء: ${it.buyPrice} → ${buy}`,
+        userName, userId,
+      ));
+      return { ...it, sellPrice: sell, buyPrice: buy };
+    });
+    if (!changed) return { changed: 0 };
+    const summary = this.makeAudit(
+      'items.price.bulk', 'item', 'تحديث أسعار من ملف',
+      `${changed} صنف اتغيّر سعره`, userName, userId,
+    );
+    this.commit({ ...st, items, audit: [summary, ...audit, ...st.audit] });
+    return { changed };
   }
 
   deleteItem(id: string) {

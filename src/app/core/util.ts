@@ -77,7 +77,7 @@ export function roleLabel(r: string): string {
     case 'admin': return 'مدير';
     case 'pharmacist': return 'صيدلي';
     case 'cashier': return 'كاشير';
-    case 'viewer': return 'عرض تجريبي';
+    case 'viewer': return 'مشاهدة';
     default: return r;
   }
 }

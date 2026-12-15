@@ -17,6 +17,8 @@ export interface Gs1Code {
   gtin: string;
   /** الصلاحية بصيغة YYYY-MM-DD (فاضية لو مش موجودة) */
   expiry: string;
+  /** الصلاحية من التطبيق 17 فقط، من غير تاريخ أفضل استخدام (15). */
+  expiryAi17?: string;
   /** رقم التشغيلة */
   batch: string;
   /** الرقم التسلسلي للعلبة */
@@ -72,6 +74,7 @@ export function parseGs1(input: string): Gs1Code | null {
   const segments = text.split(GS).filter(Boolean);
   let gtin = '';
   let expiry = '';
+  let expiryAi17 = '';
   let batch = '';
   let serial = '';
 
@@ -93,6 +96,7 @@ export function parseGs1(input: string): Gs1Code | null {
         if (value.length < fixed) return;
         if (ai === '01') gtin = value;
         if (ai === '17' || ai === '15') expiry = ymdToIso(value);
+        if (ai === '17') expiryAi17 = expiry;
         i += 2 + fixed;
         continue;
       }
@@ -110,7 +114,7 @@ export function parseGs1(input: string): Gs1Code | null {
   segments.forEach(readSegment);
 
   if (!gtin && !expiry && !batch && !serial) return null;
-  return { raw, gtin, expiry, batch, serial };
+  return { raw, gtin, expiry, expiryAi17, batch, serial };
 }
 
 /** أرقام بس — للمقارنة بين GTIN (14) والباركود المخزّن (13 أو 12) */

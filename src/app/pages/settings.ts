@@ -80,6 +80,9 @@ import { Toast } from '../core/toast';
                       <button class="icon-btn" [style.color]="u.active ? '#b45309' : '#0f766e'" (click)="toggleActive(u)" [title]="u.active ? 'إيقاف الحساب' : 'تفعيل الحساب'">
                         <app-icon [name]="u.active ? 'alert' : 'check'" [size]="15" />
                       </button>
+                      @if (u.role !== 'admin') {
+                        <button class="icon-btn" style="color:#b91c1c" (click)="askDeleteUser(u)" title="حذف المستخدم"><app-icon name="trash" [size]="15" /></button>
+                      }
                     }
                   </td>
                 </tr>
@@ -319,6 +322,27 @@ import { Toast } from '../core/toast';
         </div>
       </div>
     }
+
+    @if (deleteTarget(); as du) {
+      <div class="overlay" (click)="deleteTarget.set(null)">
+        <div class="modal narrow" (click)="$event.stopPropagation()">
+          <div class="modal-head">
+            <h3>حذف المستخدم</h3>
+            <button class="icon-btn" (click)="deleteTarget.set(null)"><app-icon name="close" [size]="16" /></button>
+          </div>
+          <div class="modal-body">
+            <p class="small">هتحذف حساب <b>{{ du.username }}</b> ({{ du.name }}) نهائيًا. الحذف مش رجوع فيه، والحساب مش هيعرف يدخل النظام بعد كده.</p>
+            <div class="notice" style="background:#fee2e2;border-color:#fecaca;color:#b91c1c">
+              فواتير وحركات المستخدم ده بتفضل في السجل باسمه — اللي بيتمسح هو الحساب بس.
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" style="background:#b91c1c" (click)="confirmDeleteUser()">احذف {{ du.username }}</button>
+            <button class="btn ghost" (click)="deleteTarget.set(null)">إلغاء</button>
+          </div>
+        </div>
+      </div>
+    }
   `,
   styles: [`
     .info-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
@@ -554,6 +578,26 @@ export class SettingsPage {
       this.userForm.set(null);
     } finally {
       this.saving.set(false);
+    }
+  }
+
+  deleteTarget = signal<User | null>(null);
+
+  askDeleteUser(u: User) {
+    if (u.role === 'admin') { this.toast.show('مينفعش تحذف حساب مدير', 'err'); return; }
+    if (u.id === this.auth.user()?.id) { this.toast.show('مينفعش تحذف حسابك', 'err'); return; }
+    this.deleteTarget.set(u);
+  }
+
+  confirmDeleteUser() {
+    const u = this.deleteTarget();
+    if (!u) return;
+    try {
+      this.db.deleteUser(u.id);
+      this.deleteTarget.set(null);
+      this.toast.show(`اتحذف حساب ${u.username}`, 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
     }
   }
 

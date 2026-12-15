@@ -11,8 +11,9 @@
 import { signal } from '@angular/core';
 import { LocalDb } from './local-db';
 import { LocalSync } from './local-sync';
+import type { DriveFile } from './drive';
 import { FirebaseBridge } from './firebase-bridge';
-import { DriveClient } from './drive';
+import { DriveClient, DRIVE_CONFIG } from './drive';
 import { BackupMeta, DbState, Settings } from './models';
 
 export interface EngineHooks {
@@ -28,9 +29,17 @@ export interface EngineHooks {
   applyState: (st: DbState) => void;
 }
 
+export type DriveState = 'unconfigured' | 'unlinked' | 'linked' | 'busy' | 'error';
+
 export class LocalEngine {
   readonly pending = signal(0);
   readonly conflicts = signal(0);
+
+  // ---------- ربط جوجل درايف ----------
+  readonly driveState = signal<DriveState>('unconfigured');
+  readonly driveEmail = signal('');
+  readonly driveError = signal('');
+  readonly remoteBackups = signal<DriveFile[]>([]);
 
   private constructor(
     readonly db: LocalDb,
@@ -42,13 +51,18 @@ export class LocalEngine {
   static async open(h: EngineHooks): Promise<LocalEngine> {
     const db = await LocalDb.open(h.storeId, h.deviceId);
     let engine: LocalEngine | null = null;
-    const sync = new LocalSync(db, new DriveClient(), () => {
+    // فولدر العميل في درايفه: EH Systems/<storeId>/{backups,journal,exports}
+    const drive = new DriveClient({ ...DRIVE_CONFIG, tenantFolder: h.storeId });
+    const sync = new LocalSync(db, drive, () => {
       void engine?.refresh();
     });
     const bridge = new FirebaseBridge(db, h.storeId);
     engine = new LocalEngine(db, sync, bridge, h);
+    // الحالة المبدئية: متاح للربط لو فيه client id، من غير ما نستنى الشبكة
+    engine.driveState.set(sync.client.configured ? 'unlinked' : 'unconfigured');
     sync.start(60000);
     bridge.start();
+    void engine.refreshDrive();
     return engine;
   }
 
@@ -119,6 +133,102 @@ export class LocalEngine {
       /* درايف مش متظبط — النسخة اتحفظت على الجهاز على الأقل */
     }
     return meta;
+  }
+
+  // ---------- درايف: ربط / نسخ / استرجاع ----------
+
+  /** فحص صامت: لو المستخدم وافق قبل كده بنربط من غير أي شاشة */
+  async refreshDrive(): Promise<void> {
+    const client = this.sync.client;
+    if (!client.configured) {
+      this.driveState.set('unconfigured');
+      return;
+    }
+    const saved = await this.db.meta('drive:email');
+    try {
+      const user = await client.about();
+      this.driveEmail.set(user.email || saved);
+      await this.db.setMeta('drive:email', user.email || saved);
+      this.driveState.set('linked');
+      await this.loadRemote();
+    } catch {
+      this.driveState.set(saved ? 'linked' : 'unlinked');
+      this.driveEmail.set(saved);
+    }
+  }
+
+  /** ربط تفاعلي: بيفتح شاشة موافقة جوجل مرة واحدة */
+  async linkDrive(): Promise<void> {
+    const client = this.sync.client;
+    if (!client.configured) {
+      this.driveState.set('unconfigured');
+      this.driveError.set('درايف مش متظبط على النظام ده (مفيش client id)');
+      return;
+    }
+    this.driveState.set('busy');
+    this.driveError.set('');
+    try {
+      await client.requestConsent();
+      const user = await client.about();
+      this.driveEmail.set(user.email);
+      await this.db.setMeta('drive:email', user.email);
+      await this.db.setMeta('drive:name', user.name);
+      this.driveState.set('linked');
+      await this.loadRemote();
+    } catch (e) {
+      this.driveState.set('error');
+      this.driveError.set((e as Error)?.message || 'فشل ربط جوجل');
+    }
+  }
+
+  async unlinkDrive(): Promise<void> {
+    await this.db.setMeta('drive:email', '');
+    this.driveEmail.set('');
+    this.remoteBackups.set([]);
+    this.driveState.set('unlinked');
+  }
+
+  async loadRemote(): Promise<void> {
+    const client = this.sync.client;
+    if (!client.configured) return;
+    try {
+      const folders = await this.sync.ensureFolders();
+      this.remoteBackups.set(await client.listBackups(folders.backups));
+    } catch (e) {
+      this.driveError.set((e as Error)?.message || 'مش قادر أقرأ نسخ درايف');
+    }
+  }
+
+  /** لينك فولدر النسخ في درايف العميل */
+  async folderUrl(): Promise<string> {
+    const folders = await this.sync.ensureFolders();
+    return this.sync.client.folderUrl(folders.backups);
+  }
+
+  /** استرجاع نسخة من درايف: تنزيل ثم استبدال البيانات المحلية كلها */
+  async restoreRemote(fileId: string): Promise<{ items: number; sales: number }> {
+    const text = await this.sync.client.download(fileId);
+    const payload = JSON.parse(text) as Record<string, unknown>;
+    const docs: Array<{ path: string; data: Record<string, unknown> }> = [];
+    for (const [key, col] of Object.entries(this.hooks.collections)) {
+      const rows = (payload[key] ?? []) as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        if (row && typeof row['id'] === 'string') docs.push({ path: `${col}/${row['id']}`, data: row });
+      }
+    }
+    const settingsDoc = {
+      settings: payload['settings'],
+      invoiceSeq: payload['invoiceSeq'],
+      seededAt: payload['seededAt'],
+      version: payload['version'],
+    } as Record<string, unknown>;
+    docs.push({ path: `settings/${this.hooks.settingsDoc}`, data: settingsDoc });
+    await this.db.replaceAll(docs);
+    await this.refresh();
+    return {
+      items: ((payload['items'] ?? []) as unknown[]).length,
+      sales: ((payload['sales'] ?? []) as unknown[]).length,
+    };
   }
 
   stop(): void {

@@ -5,11 +5,12 @@ import { Db } from '../core/store';
 import { Batch } from '../core/models';
 import { daysUntil, fmtDate, money, moneyShort } from '../core/util';
 import { Icon } from '../shared/icon';
+import { Picker } from '../shared/picker';
 import { Toast } from '../core/toast';
 
 @Component({
   selector: 'app-alerts',
-  imports: [FormsModule, Icon],
+  imports: [FormsModule, Icon, Picker],
   template: `
     <div class="stack">
       <div>
@@ -38,21 +39,15 @@ import { Toast } from '../core/toast';
       <div class="card">
         <div class="card-head">
           <h3>الصلاحية</h3>
-          <select style="width:auto" [ngModel]="days()" (ngModelChange)="days.set(+$event)">
-            <option [ngValue]="30">خلال 30 يوم</option>
-            <option [ngValue]="60">خلال 60 يوم</option>
-            <option [ngValue]="90">خلال 90 يوم</option>
-            <option [ngValue]="180">خلال 180 يوم</option>
-          </select>
+          <div style="min-width:170px">
+            <app-picker [options]="dayOptions" [value]="days().toString()" (valueChange)="days.set(+$event || 30)" placeholder="المدة…" />
+          </div>
         </div>
         <div class="filters">
           <input placeholder="فلترة بالصنف أو رقم التشغيلة…" [ngModel]="q()" (ngModelChange)="q.set($event)">
-          <select [ngModel]="status()" (ngModelChange)="status.set($event)">
-            <option value="all">كل الحالات</option>
-            <option value="expired">منتهية</option>
-            <option value="very">قريبة جداً (30 يوم)</option>
-            <option value="watch">تحت المتابعة</option>
-          </select>
+          <div style="min-width:170px">
+            <app-picker [options]="statusOptions" [value]="status()" (valueChange)="setStatus($event)" placeholder="الحالة…" />
+          </div>
           <span class="tiny muted">{{ filteredExpiry().length }} من {{ expiryList().length }} دفعة</span>
           @if (q() || status() !== 'all') {
             <button class="btn ghost tiny-btn" (click)="clearFilters()">مسح الفلاتر</button>
@@ -179,9 +174,7 @@ import { Toast } from '../core/toast';
           <div class="modal-body">
             <div class="field">
               <label>المورد</label>
-              <select [ngModel]="retSupplier()" (ngModelChange)="retSupplier.set($event)">
-                @for (s of db.suppliers(); track s.id) { <option [value]="s.id">{{ s.name }}</option> }
-              </select>
+              <app-picker [options]="supplierOptions()" [value]="retSupplier()" (valueChange)="retSupplier.set($event)" placeholder="اكتب اسم المورد…" />
             </div>
             <div class="field">
               <label>الكمية (المتاح {{ retAvail() }})</label>
@@ -231,10 +224,7 @@ import { Toast } from '../core/toast';
             </div>
             <div class="field no-print" style="margin-bottom:10px">
               <label>المورد (للطباعة فقط)</label>
-              <select [ngModel]="orderSupplier()" (ngModelChange)="orderSupplier.set($event)">
-                <option value="">— بدون تحديد —</option>
-                @for (s of db.suppliers(); track s.id) { <option [value]="s.id">{{ s.name }}</option> }
-              </select>
+              <app-picker [options]="supplierOptions(true)" [value]="orderSupplier()" (valueChange)="orderSupplier.set($event)" placeholder="اكتب اسم المورد…" />
             </div>
             @if (orderSupplierName()) { <div class="tiny" style="margin-bottom:6px">المورد: <b>{{ orderSupplierName() }}</b></div> }
             <table>
@@ -291,6 +281,25 @@ export class AlertsPage {
   date = fmtDate;
   daysUntil = daysUntil;
   today = new Date().toISOString().slice(0, 10);
+
+  setStatus(v: string) { this.status.set(v as 'all' | 'expired' | 'very' | 'watch'); }
+
+  dayOptions = [
+    { value: '30', label: 'خلال 30 يوم' },
+    { value: '60', label: 'خلال 60 يوم' },
+    { value: '90', label: 'خلال 90 يوم' },
+    { value: '180', label: 'خلال 180 يوم' },
+  ];
+  statusOptions = [
+    { value: 'all', label: 'كل الحالات' },
+    { value: 'expired', label: 'منتهية' },
+    { value: 'very', label: 'قريبة جدًا (30 يوم)' },
+    { value: 'watch', label: 'تحت المتابعة' },
+  ];
+  supplierOptions = (withEmpty = false) => [
+    ...(withEmpty ? [{ value: '', label: '— بدون تحديد —' }] : []),
+    ...this.db.suppliers().map(s => ({ value: s.id, label: s.name })),
+  ];
 
   days = signal(90);
   q = signal('');

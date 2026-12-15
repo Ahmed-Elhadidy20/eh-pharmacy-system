@@ -24,12 +24,12 @@ export interface SessionUser {
 }
 
 export type Perm =
-  | 'sell' | 'returns' | 'items.edit' | 'items.delete' | 'purchases' | 'suppliers.edit'
+  | 'sell' | 'receive' | 'returns' | 'items.edit' | 'items.delete' | 'purchases' | 'suppliers.edit'
   | 'reports' | 'profit' | 'alerts' | 'settings' | 'users' | 'shifts' | 'audit' | 'void';
 
 const MATRIX: Record<Role, Perm[]> = {
-  admin: ['sell', 'returns', 'items.edit', 'items.delete', 'purchases', 'suppliers.edit', 'reports', 'profit', 'alerts', 'settings', 'users', 'shifts', 'audit', 'void'],
-  pharmacist: ['sell', 'returns', 'items.edit', 'purchases', 'suppliers.edit', 'reports', 'profit', 'alerts', 'shifts', 'audit', 'void'],
+  admin: ['sell', 'receive', 'returns', 'items.edit', 'items.delete', 'purchases', 'suppliers.edit', 'reports', 'profit', 'alerts', 'settings', 'users', 'shifts', 'audit', 'void'],
+  pharmacist: ['sell', 'receive', 'returns', 'items.edit', 'purchases', 'suppliers.edit', 'reports', 'profit', 'alerts', 'shifts', 'audit', 'void'],
   cashier: ['sell', 'returns', 'alerts', 'shifts'],
   viewer: [],
 };

@@ -39,6 +39,25 @@ const WINDOWED: Record<string, { field: string }> = {
 /** عدد المستندات المحمّلة افتراضيًا من كل مجموعة كبيرة (الأحدث) */
 const WINDOW_SIZE = 300;
 
+const PENDING_KEY = 'eh-offline-pending';
+
+function readPendingIds(): string[] {
+  try {
+    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(PENDING_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingIds(ids: string[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(PENDING_KEY, JSON.stringify(ids));
+  } catch { /* ignore */ }
+}
+
 @Injectable({ providedIn: 'root' })
 export class Db {
   private state = signal<DbState>(buildSeed());
@@ -75,6 +94,27 @@ export class Db {
 
   /** اشتراكات المزامنة اللحظية (onSnapshot) */
   private subs: Unsubscribe[] = [];
+  /**
+   * فواتير اتسجلت على الجهاز ولسه ما وصلتش السيرفر (أرقامها OFF).
+   * بتتسجل في localStorage عشان تفضل معروفة حتى لو التاب اتقفل قبل الرفع.
+   */
+  readonly pendingOffline = signal<string[]>(readPendingIds());
+
+  private markPending(id: string) {
+    const list = this.pendingOffline().slice();
+    if (!list.includes(id)) list.push(id);
+    this.pendingOffline.set(list);
+    writePendingIds(list);
+  }
+
+  private clearPending(ids: string[]) {
+    if (!ids.length) return;
+    const set = new Set(ids);
+    const list = this.pendingOffline().filter(x => !set.has(x));
+    this.pendingOffline.set(list);
+    writePendingIds(list);
+  }
+
   /** المستمعات متوقفة مؤقتًا لأن التاب في الخلفية — توفير قراءات الخطة المجانية */
   private listenersOff = false;
   private hideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -208,6 +248,11 @@ export class Db {
           for (const e of merged) m.set(e['id'] as string, JSON.stringify(this.clean(e)));
           this.written[col] = m;
           this.state.set({ ...this.state(), [key]: merged } as DbState);
+          // الفواتير الأوفلاين اللي وصلت السيرفر خلاص: نشيلها من العدّاد
+          if (col === COLLECTIONS.sales && !snap.metadata.fromCache) {
+            const ids = snap.docs.map(d => d.id);
+            this.clearPending(ids.filter(id => this.pendingOffline().includes(id)));
+          }
         },
         () => { /* مفيش صلاحية قراءة لهذه المجموعة */ },
       ));
@@ -944,6 +989,7 @@ export class Db {
       b.set(doc(path, 'invoices', saleId), JSON.parse(JSON.stringify(sale)));
       b.set(doc(path, 'audit', aud.id), JSON.parse(JSON.stringify(aud)));
       await b.commit();
+      this.markPending(saleId);
       // الشاشة تتحدث فورًا من غير ما نستنى السيرفر
       const cur = this.state();
       this.state.set({

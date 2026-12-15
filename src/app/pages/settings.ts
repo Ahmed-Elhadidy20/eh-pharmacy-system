@@ -604,15 +604,18 @@ export class SettingsPage {
     this.deleteTarget.set(u);
   }
 
-  confirmDeleteUser() {
+  async confirmDeleteUser() {
     const u = this.deleteTarget();
     if (!u) return;
+    this.saving.set(true);
     try {
-      this.db.softDeleteUser(u.id, { id: this.auth.user()?.id ?? '', name: this.auth.user()?.name ?? '' });
+      await this.db.softDeleteUser(u.id, { id: this.auth.user()?.id ?? '', name: this.auth.user()?.name ?? '' });
       this.deleteTarget.set(null);
       this.toast.show(`اتحذف حساب ${u.username}`, 'ok');
     } catch (e) {
-      this.toast.show((e as Error).message, 'err');
+      this.toast.show((e as Error).message || 'مقدرتش أحذف المستخدم', 'err');
+    } finally {
+      this.saving.set(false);
     }
   }
 

@@ -26,6 +26,8 @@ export interface Item {
   unitsPerBox?: number;
   /** اسم الوحدة الصغرى: شريط / قرص / أمبول */
   smallUnit?: string;
+  /** عدد الحبات داخل الشريط. لو موجود، سعر القرص بيتحسب من سعر الشريط ÷ الرقم ده */
+  tabletsPerStrip?: number;
   favorite?: boolean;
   prescriptionRequired?: boolean;
   /** دواء مراقب (جدول) — يتطلب روشتة وسجل صرف */

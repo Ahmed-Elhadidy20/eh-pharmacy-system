@@ -12,6 +12,7 @@ import { Picker } from '../shared/picker';
 import { ReceiptView } from '../shared/receipt';
 import { A4Dialog, invoiceA4Html } from '../shared/a4';
 import { Toast } from '../core/toast';
+import { displayCount, stockTablets, tabletPriceCents } from '../core/tablet-rehearsal';
 
 @Component({
   selector: 'app-pos',
@@ -110,6 +111,9 @@ import { Toast } from '../core/toast';
                 }
               </div>
               <div class="tiny muted ellipsis">{{ i.scientificName }}</div>
+              @if (tabletLine(i.id); as tl) {
+                <div class="tiny muted" style="line-height:1.5">{{ tl }}</div>
+              }
               <div class="row between" style="margin-top:auto">
                 <span class="prod-price num">{{ moneyShort(i.sellPrice) }}</span>
                 <span class="tiny muted">{{ i.unit }}</span>
@@ -667,6 +671,24 @@ export class PosPage {
   });
 
   stock(id: string) { return this.db.stockOf(id); }
+
+  /** سعر القرص والمتاح بالحبات — بيتعرض بس للأصناف اللي ليها عدد حبات في الشريط. */
+  private tabletPack(id: string) {
+    const it = this.itemOf(id);
+    const strips = Math.max(1, it?.unitsPerBox ?? 1);
+    const tablets = it?.tabletsPerStrip ?? 0;
+    return it && strips > 1 && tablets > 1 ? { stripsPerBox: strips, tabletsPerStrip: tablets } : null;
+  }
+  tabletLine(id: string): string {
+    const pack = this.tabletPack(id);
+    const it = this.itemOf(id);
+    if (!pack || !it) return '';
+    const cents = Math.round(it.sellPrice * 100);
+    const strip = tabletPriceCents({ ...pack, tabletsPerStrip: 1 }, cents);
+    const tablet = tabletPriceCents(pack, cents);
+    const available = displayCount({ strips: this.stock(id), tabletRemainder: 0 }, pack);
+    return `قرص ${this.money(tablet / 100)} · شريط ${this.money(strip / 100)} ÷ ${pack.tabletsPerStrip} · متاح ${available}`;
+  }
   sellable(id: string) { return this.db.sellableStockOf(id); }
   expiredQty(id: string) { return this.db.expiredStockOf(id); }
   nameOf(id: string) { return this.db.item(id)?.tradeName ?? id; }

@@ -195,6 +195,8 @@ export class Shell {
       { path: '/invoices', label: 'الفواتير', short: 'الفواتير', icon: 'receipt', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
       { path: '/shifts', label: 'الورديات والدرج', short: 'الوردية', icon: 'clock', roles: ['admin', 'pharmacist', 'cashier'] },
       { path: '/alerts', label: 'التنبيهات', short: 'تنبيهات', icon: 'bell', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
+      { path: '/settings', label: 'الإعدادات والمستخدمين', short: 'إعدادات', icon: 'settings', roles: ['admin'] },
+      { path: '/help', label: 'المساعدة', short: 'مساعدة', icon: 'shield', roles: ['pharmacist', 'cashier', 'viewer'] },
     ];
     const list = base.filter(b => !!r && b.roles.includes(r));
     return list;

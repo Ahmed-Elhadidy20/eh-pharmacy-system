@@ -335,7 +335,9 @@ import { FLAGS } from '../core/flags';
           </div>
           <div class="modal-body">
             @if (restoreImpact(); as im) {
-              @if (im.invoices || im.others) {
+              @if (im.changed !== undefined && im.changed > 0) {
+                <div class="impact danger"><b>الاستعادة هتغير {{ im.changed }} مستند.</b><div class="tiny">هنراجع الأرصدة والفواتير وأرشيف التكلفة بعد الكتابة، من غير حذف سجلات جديدة.</div></div>
+              } @else if (im.invoices || im.others) {
                 <div class="impact danger">
                   <b>هتضيع {{ im.invoices }} فاتورة و{{ im.others }} حركة بعد تاريخ النسخة دي.</b>
                   <div class="tiny">يعني كل اللي اتعمل بعد {{ when(im.at) }} هيرجع لحظة النسخة ومش هينفع ترجعه إلا من نسخة تانية.</div>
@@ -451,7 +453,7 @@ export class SettingsPage {
   backups = this.db.backups;
   when = fmtDateTime;
   restoreTarget = signal<BackupMeta | null>(null);
-  restoreImpact = signal<{ at: string; lost: Array<{ label: string; count: number }>; invoices: number; others: number } | null>(null);
+  restoreImpact = signal<{ at: string; lost: Array<{ label: string; count: number }>; invoices: number; others: number; changed?:number } | null>(null);
 
   // ---------- ربط جوجل درايف ----------
   readonly driveVisible = signal(FLAGS.driveLink || new URLSearchParams(location.search).has('drive'));

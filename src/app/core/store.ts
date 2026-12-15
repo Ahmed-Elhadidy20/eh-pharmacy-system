@@ -12,6 +12,7 @@ import { ImportRow } from './item-import';
 import { LocalEngine } from './local-engine';
 import { invoiceCost, splitInvoiceCosts, splitStockCost, type PrivateInvoiceCosts } from './private-costs';
 import { PrivateCostStore } from './private-cost-store';
+import { FirestoreBackupStore, parseFirestoreBackup } from './firestore-backup';
 
 /** اسم كل مجموعة في Firestore مقابل الحقل اللي في الحالة */
 const COLLECTIONS = {
@@ -2060,6 +2061,10 @@ export class Db {
   }
 
   async createBackup(userName: string, userId: string, reason = 'نسخة يومية تلقائية'): Promise<BackupMeta> {
+    if (this.separateCosts) {
+      const backups = new FirestoreBackupStore(fbDb,this.storeId);
+      return backups.save(await backups.read(),userName,userId,reason);
+    }
     const payload = this.backupPayload();
     // الوضع المحلي: النسخة على الجهاز وترفع على درايف العميل (مفيش سيرفر)
     if (this.localEngine) {
@@ -2096,35 +2101,7 @@ export class Db {
       this.patch({ audit: [aud, ...this.state().audit] });
       return meta;
     }
-    const CHUNK = 600000;
-    const parts: string[] = [];
-    for (let i = 0; i < payload.length; i += CHUNK) parts.push(payload.slice(i, i + CHUNK));
-    const at = new Date().toISOString();
-    const id = 'bk-' + at.replace(/[-:T.]/g, '').slice(0, 14);
-    const counts: Record<string, number> = {
-      items: this.state().items.length,
-      batches: this.state().batches.length,
-      sales: this.state().sales.length,
-      returns: this.state().returns.length,
-      purchases: this.state().purchases.length,
-      customers: this.state().customers.length,
-      shifts: this.state().shifts.length,
-      audit: this.state().audit.length,
-    };
-    const meta: BackupMeta = { id, at, by: userName, userId, reason, parts: parts.length, sizeBytes: payload.length, counts };
-
-    // بنحفظ النسخ كوثائق في مجموعة settings (الأدمن فقط اللي يكتب فيها حسب القواعد المنشورة)
-    const batch = writeBatch(fbDb);
-    parts.forEach((data, i) => {
-      batch.set(this.storeDoc('settings', `${id}-p${i}`), { kind: 'backupPart', backupId: id, seq: i, data });
-    });
-    batch.set(this.storeDoc('settings', id), { ...meta, kind: 'backup' });
-    await batch.commit();
-
-    const aud = this.makeAudit('backup.create', 'backup', id,
-      `نسخة احتياطية ${reason} — ${(payload.length / 1024).toFixed(0)} ك.ب و${counts['sales']} فاتورة`, userName, userId);
-    this.patch({ audit: [aud, ...this.state().audit] });
-    return meta;
+    throw new Error('مسار النسخ الحالي غير متاح.');
   }
 
   /** نسخة يومية تلقائية: لو آخر نسخة أقدم من 20 ساعة */
@@ -2150,6 +2127,7 @@ export class Db {
       if (!hit) throw new Error('مفيش بيانات محفوظة في النسخة دي');
       return hit.payload;
     }
+    if (this.separateCosts) return new FirestoreBackupStore(fbDb,this.storeId).readPayload(id);
     const snap = await getDocs(query(this.storeCol('settings'), where('kind', '==', 'backupPart')));
     const parts = snap.docs
       .map(d => d.data() as { backupId?: string; seq: number; data: string })
@@ -2160,8 +2138,14 @@ export class Db {
   }
 
   /** اللي هيضيع لو رجعنا النسخة دي: عناصر موجودة دلوقتي ومش موجودة في النسخة */
-  async restoreImpact(id: string): Promise<{ at: string; lost: Array<{ label: string; count: number }>; invoices: number; others: number }> {
+  async restoreImpact(id: string): Promise<{ at: string; lost: Array<{ label: string; count: number }>; invoices: number; others: number; changed?:number }> {
     const raw = await this.backupPayloadOf(id);
+    if (this.separateCosts) {
+      const backups = new FirestoreBackupStore(fbDb,this.storeId);
+      const target = parseFirestoreBackup(raw,this.storeId);
+      const changed = backups.preview(target,await backups.read());
+      return { at:this.backups().find(b=>b.id===id)?.at??'',lost:[],invoices:0,others:0,changed };
+    }
     const p = JSON.parse(raw) as Partial<DbState>;
     const st = this.state() as unknown as Record<string, unknown>;
     const cmp = (key: string, label: string) => {
@@ -2189,6 +2173,19 @@ export class Db {
 
   /** استعادة نسخة: بترجّع كل البيانات لحظة النسخة، وبتتسجل في سجل الحركات */
   async restoreBackup(id: string, userName: string, userId: string): Promise<void> {
+    if (this.separateCosts) {
+      const storeId=this.storeId;
+      const backups = new FirestoreBackupStore(fbDb,storeId);
+      const target=parseFirestoreBackup(await backups.readPayload(id),storeId);
+      const current=await backups.read();
+      backups.preview(target,current);
+      const rollback=await backups.save(current,userName,userId,'نسخة ما قبل الاستعادة');
+      if (this.storeId!==storeId || fbAuth.currentUser?.uid!==userId) throw new Error('جلسة الاستعادة اتغيرت.');
+      const entry=this.makeAudit('backup.restore','backup',id,'مطابقة الأرصدة والفواتير وأرشيف التكلفة بعد الكتابة، نسخة الرجوع: '+rollback.id,userName,userId);
+      await backups.apply(target,current,entry);
+      await this.loadAll();
+      return;
+    }
     // نسخة أمان من الحالة الحالية قبل أي استعادة — عشان الاستعادة نفسها تبقى قابلة للتراجع
     await this.createBackup(userName, userId, 'نسخة ما قبل الاستعادة');
     const raw = await this.backupPayloadOf(id);

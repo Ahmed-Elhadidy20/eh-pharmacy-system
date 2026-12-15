@@ -1985,13 +1985,26 @@ export class Db {
     this.patch({ users });
   }
 
-  /** حذف ناعم: بنقفل الحساب ونعلّمه محذوف — المستند بيفضل زي ما هو (القواعد بتمنع الحذف النهائي) */
-  softDeleteUser(id: string, by: { id: string; name: string }) {
+  /**
+   * حذف ناعم: بنقفل الحساب ونعلّمه محذوف — المستند بيفضل زي ما هو (القواعد بتمنع الحذف النهائي).
+   * مهم: مجموعة users مش بتتكتب من flush (الحساب الحقيقي في Auth)، فالكتابة هنا مباشرة
+   * بـsetDoc merge زي updateUserDoc بالظبط — وإلا الحذف بيبقى في الذاكرة بس ويرجع بعد reload.
+   */
+  async softDeleteUser(id: string, by: { id: string; name: string }): Promise<void> {
     const now = new Date().toISOString();
     const users = this.state().users.map(u => u.id === id
       ? { ...u, active: false, deleted: true, deletedAt: now, deletedBy: by.name }
       : u);
     if (!users.some(u => u.role === 'admin' && !u.deleted)) throw new Error('لازم يفضل مدير واحد على الأقل');
+    if (!this.demo) {
+      try {
+        await setDoc(doc(fbDb, 'users', id), { deleted: true, deletedAt: now, deletedBy: by.name, active: false }, { merge: true });
+      } catch (e) {
+        const msg = (e as { code?: string; message?: string })?.code || (e as Error)?.message || '';
+        throw new Error(msg.includes('permission') ? 'مقدرتش أحذف — السيرفر رفض العملية (صلاحيات)' : 'مقدرتش أحذف — الكتابة على السيرفر فشلت');
+      }
+    }
+    // الحالة بتتغير بعد نجاح الكتابة بس، عشان الصف مايختفيش وهو لسه موجود
     this.patch({ users });
   }
 

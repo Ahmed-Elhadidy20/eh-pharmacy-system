@@ -147,7 +147,7 @@ export class ReceivePage {
 
   available = computed(() => {
     const it = this.item();
-    return it ? this.db.stockOf(it.id) : 0;
+    return it ? this.db.stockOf(it.id) / Math.max(1, it.unitsPerBox ?? 1) : 0;
   });
 
   today = computed(() => {
@@ -193,14 +193,14 @@ export class ReceivePage {
     setTimeout(() => this.barcodeInput?.nativeElement?.focus(), 0);
   }
 
-  save() {
+  async save() {
     const it = this.item();
     if (!it || this.saving() || !this.auth.can('receive')) return;
     if (!this.expiry) { this.toast.show('اكتب تاريخ الصلاحية من العبوة الأول', 'err'); return; }
     if (!(this.qty > 0)) { this.toast.show('اكتب كمية أكبر من صفر', 'err'); return; }
     this.saving.set(true);
     try {
-      this.db.receiveStock({
+      await this.db.receiveStock({
         itemId: it.id,
         qty: Number(this.qty),
         batchNo: this.batchNo,

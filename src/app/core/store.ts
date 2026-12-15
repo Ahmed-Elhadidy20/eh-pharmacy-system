@@ -770,54 +770,65 @@ export class Db {
     this.patch({ items });
   }
 
-  /**
-   * استلام أصناف: بيزود على تشغيلة موجودة (نفس الرقم والصلاحية) أو بيعمل تشغيلة جديدة.
-   * المخزون بيتحسب من التشغيلات، فالاستلام بيزوّد المتاح تلقائيًا، والبيع بينقصه.
-   */
-  receiveStock(input: {
+  /** الاستلام حركة مستقلة؛ ما بنعيدش تسعير دفعة قديمة أو نكتب نجاح قبل تأكيد السيرفر. */
+  async receiveStock(input: {
     itemId: string; qty: number; batchNo?: string; expiry?: string;
-    supplierId?: string; buyPrice?: number; userName: string; userId?: string;
-  }): Batch {
+    supplierId?: string; buyPrice?: number; userName: string; userId: string;
+  }): Promise<void> {
     const st = this.state();
+    const storeId = this.storeId;
+    if (!this.writable || !input.userId) throw new Error('الحساب ده مش مسموح له يسجل استلام');
     const item = st.items.find(i => i.id === input.itemId);
     if (!item?.active) throw new Error('الصنف غير موجود');
-    const qty = input.qty;
-    if (!Number.isFinite(qty) || qty <= 0) throw new Error('الكمية لازم تكون أكبر من صفر');
-    const batchNo = (input.batchNo || '').trim();
+    if (!Number.isFinite(input.qty) || input.qty <= 0) throw new Error('الكمية لازم تكون أكبر من صفر');
+    const perBox = Math.max(1, item.unitsPerBox ?? 1);
+    const qty = round2(input.qty * perBox);
+    if (!Number.isFinite(qty) || qty <= 0) throw new Error('الكمية غير صالحة');
     const expiry = (input.expiry || '').trim();
     const date = new Date(expiry + 'T00:00:00Z');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry) || !Number.isFinite(date.getTime()) ||
         date.toISOString().slice(0, 10) !== expiry || expiry < todayISO()) {
       throw new Error('اكتب تاريخ صلاحية صحيح من العبوة أو الباركود، وما تستلمش صنف منتهي');
     }
-    const buy = round2(input.buyPrice ?? item.buyPrice);
-    const batches = st.batches.slice();
-    const sameIdx = batchNo
-      ? batches.findIndex(b => b.itemId === item.id && (b.batchNo || '').trim() === batchNo && b.expiry === expiry)
-      : -1;
-    let batch: Batch;
-    if (sameIdx >= 0) {
-      batch = { ...batches[sameIdx], qty: round2(batches[sameIdx].qty + qty), buyPrice: buy || batches[sameIdx].buyPrice, supplierId: input.supplierId || batches[sameIdx].supplierId };
-      batches[sameIdx] = batch;
-    } else {
-      batch = {
-        id: uid('b-'),
-        itemId: item.id,
-        batchNo: batchNo || 'RCV-' + ymd(new Date()),
-        expiry,
-        qty,
-        buyPrice: buy,
-        ...(input.supplierId ? { supplierId: input.supplierId } : {}),
-        createdAt: new Date().toISOString(),
-      };
-      batches.push(batch);
+    if (input.buyPrice !== undefined && (!Number.isFinite(input.buyPrice) || input.buyPrice < 0)) {
+      throw new Error('سعر الشراء غير صالح');
     }
-    const supName = input.supplierId ? (st.suppliers.find(s => s.id === input.supplierId)?.name ?? '') : '';
+    const supplier = input.supplierId ? st.suppliers.find(s => s.id === input.supplierId) : undefined;
+    if (input.supplierId && !supplier) throw new Error('المورد غير موجود، اختاره من القائمة');
+    const at = new Date();
+    const id = uid('b-');
+    const shared: Omit<Batch, 'buyPrice'> = {
+      id, itemId: item.id, batchNo: input.batchNo?.trim() || 'RCV-' + ymd(at), expiry, qty,
+      ...(supplier ? { supplierId: supplier.id } : {}), createdAt: at.toISOString(),
+    };
     const aud = this.makeAudit('stock.receive', 'stock', item.tradeName,
-      `استلام ${qty} — تشغيلة ${batch.batchNo} — انتهاء ${batch.expiry}${supName ? ' — ' + supName : ''}`,
-      input.userName, input.userId ?? '');
-    this.commit({ ...st, batches, audit: [aud, ...st.audit] });
-    return batch;
+      `استلام ${input.qty} ${item.unit} — تشغيلة ${shared.batchNo} — انتهاء ${expiry}${supplier ? ' — ' + supplier.name : ''}`,
+      input.userName, input.userId);
+    const buyPrice = input.buyPrice === undefined ? undefined : round2(input.buyPrice / perBox);
+    if (this.demo || this.localEngine) {
+      const batch = { ...shared, buyPrice: buyPrice ?? round2(item.buyPrice / perBox) };
+      this.commit({ ...st, batches: [...st.batches, batch], audit: [aud, ...st.audit] });
+      return;
+    }
+    if (!storeId || fbAuth.currentUser?.uid !== input.userId) throw new Error('سجّل الدخول تاني قبل الاستلام');
+    const paths = doc(fbDb, 'stores', storeId);
+    try {
+      await runTransaction(fbDb, async tx => {
+        const liveItem = await tx.get(doc(paths, 'items', item.id));
+        if (liveItem.data()?.['active'] !== true || Math.max(1, liveItem.data()?.['unitsPerBox'] ?? 1) !== perBox) {
+          throw new Error('وحدة الصنف اتغيرت أو الصنف غير نشط. راجع بياناته الأول.');
+        }
+        tx.set(doc(paths, 'batches', id), shared);
+        tx.set(doc(paths, 'audit', aud.id), JSON.parse(JSON.stringify(aud)));
+        if (buyPrice !== undefined) tx.set(doc(paths, 'privateCosts', `batches:${id}`), { source:'batches', id, buyPrice });
+      });
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === 'permission-denied') throw new Error('مقدرتش أسجل الاستلام. حسابك مش مسموح له بالعملية دي.');
+      if (code === 'unavailable') throw new Error('الاستلام ما اتسجلش. اتأكد من الاتصال وحاول تاني.');
+      throw error;
+    }
+    // Firestore listener loads the new quantity. Don't submit through flush a second time.
   }
 
   /** رصيد افتتاحي: يدخل تشغيلة أولى للصنف من غير فاتورة توريد */

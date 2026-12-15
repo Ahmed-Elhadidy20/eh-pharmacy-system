@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
 import { doc, getDoc, getDocs, collection, setDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
+import { planCostMigration } from './private-costs.mjs';
+import { rehearseCostMigration } from './cost-migration-runner.mjs';
 const env = await initializeTestEnvironment({projectId:'demo-pharmacy-permissions',firestore:{host:'127.0.0.1',port:8089,rules:fs.readFileSync('firestore.rules','utf8')}});
 const s='stores/store-a';
 const stock={id:'received',itemId:'i',batchNo:'lot',expiry:'2027-12-01',qty:3,createdAt:'2026-12-15'};
@@ -20,7 +22,7 @@ try {
    [`${s}/settings/main`]:{settings:{discountLimitPercent:10},invoiceSeq:1},
    [`${s}/settings/backup-part`]:{kind:'backupPart',data:'synthetic'},
    [`${s}/purchases/p`]:{total:15},[`${s}/audit/a`]:{action:'item.price'},[`${s}/unlisted/u`]:{a:1},
-   [`${s}/items/i`]:{id:'i',sellPrice:15},[`${s}/batches/sellable`]:{id:'sellable',itemId:'i',qty:5},
+   [`${s}/items/i`]:{id:'i',sellPrice:15},[`${s}/items/legacy`]:{id:'legacy',sellPrice:15,buyPrice:7},[`${s}/batches/sellable`]:{id:'sellable',itemId:'i',qty:5},
    [`${s}/privateCosts/i`]:{buyPrice:10},[`${s}/stocktakes/st`]:{cost:4},
   }; for (const [key,v] of Object.entries(seed)) await setDoc(doc(db,key),v);
  });
@@ -55,5 +57,12 @@ try {
  await no(setDoc(ref(ro,'invoices/noSale'),{...sale,userId:'receive'}));
  await yes(setDoc(ref(ro,'batches/receiveOnly'),{...stock,id:'receiveOnly'}));
  const snapshot=await getDoc(ref(ad,'batches/sellable'));assert.equal(snapshot.data().qty,4);
+ const plan=planCostMigration({ items:[{id:'legacy',sellPrice:15,buyPrice:7}], batches:[], invoices:[] });
+ await assert.rejects(()=>rehearseCostMigration(ad,'example.invalid','store-a',plan));
+ assert.deepEqual(await rehearseCostMigration(ad,'127.0.0.1','store-a',plan),{migrated:1,alreadyClean:0});
+ assert.deepEqual(await rehearseCostMigration(ad,'127.0.0.1','store-a',plan),{migrated:0,alreadyClean:1});
+ const migrated=await getDoc(ref(ca,'items/legacy')); assert.equal(migrated.data().buyPrice,undefined);assert.equal(migrated.data().sellPrice,15);
+ const archive=await getDoc(ref(ad,'privateCosts/items:legacy'));assert.equal(archive.data().buyPrice,7);
+ await no(getDoc(ref(ca,'privateCosts/items:legacy')));
  console.log(`PASS ${checks}: admin, cashier sell/receive, receive-only, revoked viewer, cross-store, private costs and backups, prohibited writes.`);
 } finally {await env.cleanup()}

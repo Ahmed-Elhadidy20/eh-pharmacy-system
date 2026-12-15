@@ -2,7 +2,7 @@ import { collection, doc, getDocFromServer, getDocsFromServer, runTransaction, w
 import type { AuditEntry, BackupMeta } from './models';
 
 export const FIRESTORE_BACKUP_COLLECTIONS = ['items','batches','invoices','returns','purchases','suppliers',
-  'supplierPayments','supplierReturns','customers','customerPayments','shifts','stocktakes','privateCosts'] as const;
+  'supplierPayments','supplierReturns','customers','customerPayments','shifts','stocktakes','privateCosts','audit'] as const;
 type Collection = typeof FIRESTORE_BACKUP_COLLECTIONS[number];
 type RecordData = Record<string, unknown>;
 type Row = { id:string; data:RecordData };
@@ -57,6 +57,11 @@ export function parseFirestoreBackup(raw:string, storeId:string):FirestoreBackup
   return backup;
 }
 
+function restorableState(backup:FirestoreBackup):string {
+  const { audit, ...collections } = backup.collections;
+  return canonical({ ...backup, collections });
+}
+
 export class FirestoreBackupStore {
   constructor(private readonly db:Firestore, private readonly storeId:string) {}
   async read():Promise<FirestoreBackup> {
@@ -102,6 +107,7 @@ export class FirestoreBackupStore {
   preview(target:FirestoreBackup,current:FirestoreBackup):number {
     let changed=canonical(target.settings)===canonical(current.settings)?0:1;
     for(const name of FIRESTORE_BACKUP_COLLECTIONS) {
+      if (name === 'audit') continue; // Carried for backup, never rewound or erased.
       const atTarget=new Map(target.collections[name].map(r=>[r.id,r.data]));
       const now=new Map(current.collections[name].map(r=>[r.id,r.data]));
       if(Array.from(now.keys()).some(id=>!atTarget.has(id))) {
@@ -117,9 +123,10 @@ export class FirestoreBackupStore {
   async apply(target:FirestoreBackup,before:FirestoreBackup,audit:AuditEntry):Promise<void> {
     this.preview(target,before);
     const store=doc(this.db,'stores',this.storeId);
-    if (canonical(await this.read())!==canonical(before)) throw new Error('بيانات الصيدلية اتغيرت بعد المراجعة. ابدأ الاستعادة من جديد.');
+    if (restorableState(await this.read())!==restorableState(before)) throw new Error('بيانات الصيدلية اتغيرت بعد المراجعة. ابدأ الاستعادة من جديد.');
     const changes: Array<{ref: ReturnType<typeof doc>; data:RecordData; prior:RecordData|undefined}> = [];
     for(const name of FIRESTORE_BACKUP_COLLECTIONS) {
+      if (name === 'audit') continue;
       const now=new Map(before.collections[name].map(r=>[r.id,r.data]));
       for (const row of target.collections[name]) {
         const prior=now.get(row.id);
@@ -135,6 +142,6 @@ export class FirestoreBackupStore {
       for (const {ref,data} of changes) tx.set(ref,data);
       tx.set(doc(store,'audit',audit.id),JSON.parse(JSON.stringify(audit)));
     });
-    if(canonical(await this.read())!==canonical(target)) throw new Error('الكتابة تمت، لكن مطابقة الأرصدة والفواتير بعد الاستعادة ما اتأكدتش. راجع نسخة ما قبل الاستعادة.');
+    if(restorableState(await this.read())!==restorableState(target)) throw new Error('الكتابة تمت، لكن مطابقة الأرصدة والفواتير بعد الاستعادة ما اتأكدتش. راجع نسخة ما قبل الاستعادة.');
   }
 }

@@ -5,6 +5,7 @@ import { Db } from '../core/store';
 import { Customer, PaymentMethod } from '../core/models';
 import { fmtDate, fmtDateTime, money, moneyShort, paymentLabel, uid } from '../core/util';
 import { Icon } from '../shared/icon';
+import { Picker } from '../shared/picker';
 import { A4Dialog, statementA4Html } from '../shared/a4';
 import { Toast } from '../core/toast';
 
@@ -12,7 +13,7 @@ const BLANK: Customer = { id: '', name: '', phone: '', address: '', notes: '', a
 
 @Component({
   selector: 'app-customers',
-  imports: [FormsModule, Icon, A4Dialog],
+  imports: [FormsModule, Icon, A4Dialog, Picker],
   template: `
     <div class="stack">
       <div class="row between wrap">
@@ -121,11 +122,7 @@ const BLANK: Customer = { id: '', name: '', phone: '', address: '', notes: '', a
               <div class="field"><label>المبلغ</label><input class="num" type="number" min="0" [ngModel]="payAmount()" (ngModelChange)="payAmount.set(+$event || 0)"></div>
               <div class="field">
                 <label>طريقة الدفع</label>
-                <select [ngModel]="payMethod()" (ngModelChange)="payMethod.set($event)">
-                  <option value="cash">نقدي</option>
-                  <option value="card">بطاقة</option>
-                  <option value="wallet">محفظة</option>
-                </select>
+                <app-picker [options]="methodOptions" [value]="payMethod()" (valueChange)="setMethod($event)" placeholder="طريقة الدفع…" />
               </div>
               <div class="field"><label>ملاحظة</label><input [ngModel]="payNote()" (ngModelChange)="payNote.set($event)" placeholder="اختياري"></div>
             </div>
@@ -198,6 +195,13 @@ export class CustomersPage {
   private toast = inject(Toast);
 
   money = money;
+  methodOptions = [
+    { value: 'cash', label: 'نقدي' },
+    { value: 'card', label: 'بطاقة' },
+    { value: 'wallet', label: 'محفظة' },
+  ];
+  setMethod(v: string) { this.payMethod.set(v as PaymentMethod); }
+
   settings = this.db.settings;
   a4 = signal<string | null>(null);
   moneyShort = moneyShort;

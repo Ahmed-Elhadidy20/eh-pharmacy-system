@@ -6,6 +6,7 @@ import { Sale , DraftClaim } from '../core/models';
 import { downloadCsv, fmtDate, fmtDateTime, money, moneyShort, paymentLabel } from '../core/util';
 import { Icon } from '../shared/icon';
 import { ReceiptView } from '../shared/receipt';
+import { A4Dialog, invoiceA4Html } from '../shared/a4';
 import { Toast } from '../core/toast';
 
 interface RetGroup {
@@ -20,7 +21,7 @@ interface RetGroup {
 
 @Component({
   selector: 'app-invoices',
-  imports: [FormsModule, Icon, ReceiptView],
+  imports: [FormsModule, Icon, ReceiptView, A4Dialog],
   template: `
     <div class="stack">
       <div class="row between wrap">
@@ -248,7 +249,8 @@ interface RetGroup {
             <app-receipt [sale]="s" [settings]="settings()" />
           </div>
           <div class="modal-foot no-print">
-            <button class="btn" (click)="print()"><app-icon name="print" [size]="16" /> طباعة</button>
+            <button class="btn" (click)="print()"><app-icon name="print" [size]="16" /> طباعة الإيصال</button>
+            <button class="btn ghost" (click)="openA4(s)"><app-icon name="print" [size]="16" /> فاتورة A4</button>
             @if (auth.can('returns') && hasReturnable(s) && !s.voided) {
               <button class="btn ghost" (click)="startReturn(s)">عمل مرتجع</button>
             }
@@ -330,6 +332,10 @@ interface RetGroup {
         </div>
       </div>
     }
+
+    @if (a4(); as h) {
+      <app-a4-dialog [html]="h" title="فاتورة A4" (close)="a4.set(null)" />
+    }
   `,
   styles: [`
     .search-wrap{display:flex;align-items:center;gap:8px;background:#f8fafa;border:1px solid #e2e8f0;border-radius:11px;padding:0 10px;color:#64748b;min-width:240px}
@@ -363,6 +369,7 @@ export class InvoicesPage {
   settings = this.db.settings;
   pageSize = 20;
 
+  a4 = signal<string | null>(null);
   tab = signal<'sales' | 'returns'>('sales');
   query = signal('');
   from = signal('');
@@ -614,6 +621,9 @@ export class InvoicesPage {
   }
 
   print() { window.print(); }
+
+  /** فاتورة رسمية على ورقة A4 — معاينة الأول وبعدين طباعة */
+  openA4(s: Sale) { this.a4.set(invoiceA4Html(s, this.settings())); }
 
   exportCsv() {
     const rows: (string | number)[][] = [

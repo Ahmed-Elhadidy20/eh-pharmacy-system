@@ -7,23 +7,41 @@ service cloud.firestore {
     function me() {
       return signedIn() ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data : null;
     }
-    function activeUser() { return signedIn() && me().get('active', true) != false; }
+    function activeUser() {
+      return signedIn() && me().get('active', false) == true && me().get('deleted', false) == false;
+    }
     function myStore() { return activeUser() ? me().get('storeId', '') : ''; }
     function myRole() { return activeUser() ? me().role : ''; }
     // كل حاجة تحت صيدلية واحدة: العضوية في نفس الـstoreId شرط قبل أي قراءة أو كتابة
     function inStore(storeId) { return activeUser() && myStore() != '' && myStore() == storeId; }
     function isAdminIn(storeId) { return inStore(storeId) && myRole() == 'admin'; }
     function canOperateIn(storeId) { return inStore(storeId) && (myRole() == 'admin' || myRole() == 'pharmacist'); }
-    function canSellIn(storeId) { return inStore(storeId) && (myRole() == 'admin' || myRole() == 'pharmacist' || myRole() == 'cashier'); }
+    function hasPerm(storeId, permission) {
+      let user = me();
+      let role = user.get('role', '');
+      let perms = user.get('perms', null);
+      let cashier = ['sell', 'receive'];
+      let pharmacist = ['sell', 'receive', 'returns', 'items.edit', 'suppliers.edit', 'reports', 'profit', 'alerts', 'shifts', 'audit', 'void'];
+      return signedIn() && user.get('active', false) == true && user.get('deleted', false) == false
+        && storeId != '' && user.get('storeId', '') == storeId && (role == 'admin' ||
+        ((role == 'cashier' && permission in cashier || role == 'pharmacist' && permission in pharmacist) &&
+          (perms == null || (perms is list && permission in perms))));
+    }
+    function canSellIn(storeId) { return hasPerm(storeId, 'sell'); }
+    function canReceiveIn(storeId) { return hasPerm(storeId, 'receive'); }
+    function canReadCost(storeId) { return hasPerm(storeId, 'profit'); }
 
     // المستخدمين: كل واحد يقرأ ملفه، ومدير الصيدلية يقرأ/يكتب مستخدمين صيدليته بس
     match /users/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid ||
         (activeUser() && myRole() == 'admin' && resource.data.storeId == myStore()));
       allow create: if activeUser() && myRole() == 'admin' && request.resource.data.storeId == myStore();
-      allow update: if activeUser() && myRole() == 'admin' && resource.data.storeId == myStore() && request.resource.data.storeId == myStore();
-      // الأدمن بس يقدر يحذف مستخدم من نفس متجره — ومينفعش حد يحذف نفسه
-      allow delete: if activeUser() && myRole() == 'admin' && resource.data.storeId == myStore() && request.auth.uid != uid;
+      allow update: if activeUser() && myRole() == 'admin' && resource.data.storeId == myStore()
+        && request.resource.data.storeId == myStore()
+        && (request.auth.uid != uid || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['active', 'deleted', 'role', 'perms']))
+        && (!request.resource.data.get('deleted', false) ||
+            (request.resource.data.active == false && request.resource.data.deletedBy is string && request.resource.data.deletedAt is string));
+      allow delete: if false;
     }
 
     match /stores/{storeId} {
@@ -31,14 +49,34 @@ service cloud.firestore {
 
       match /items/{id} {
         allow read: if inStore(storeId);
-        allow create, update: if canOperateIn(storeId);
+        allow create, update: if hasPerm(storeId, 'items.edit') && !request.resource.data.keys().hasAny(['buyPrice']);
         allow delete: if isAdminIn(storeId);
+      }
+      function stockWithoutCost(data) { return !data.keys().hasAny(['buyPrice', 'cost', 'unitCost']); }
+      function expiryIsValid(value) {
+        let part = value.split('-');
+        return timestamp.date(int(part[0]), int(part[1]), int(part[2])) >= request.time.date();
+      }
+      function validReceivedBatch(id, batch) {
+        return batch.keys().hasOnly(['id','itemId','batchNo','expiry','qty','supplierId','createdAt'])
+          && batch.id == id && batch.itemId is string && batch.batchNo is string
+          && batch.expiry is string && batch.expiry.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}') && expiryIsValid(batch.expiry)
+          && batch.createdAt is string && batch.qty is number && batch.qty > 0
+          && (!('supplierId' in batch) || batch.supplierId is string);
       }
       match /batches/{id} {
         allow read: if inStore(storeId);
-        allow create, delete: if canOperateIn(storeId);
-        allow update: if canOperateIn(storeId) ||
-          (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty']));
+        allow create: if stockWithoutCost(request.resource.data) &&
+          (hasPerm(storeId, 'items.edit') || (canReceiveIn(storeId) && validReceivedBatch(id, request.resource.data)));
+        allow update: if stockWithoutCost(request.resource.data) && (hasPerm(storeId, 'items.edit') ||
+          (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty'])
+            && request.resource.data.qty is number && request.resource.data.qty >= 0
+            && request.resource.data.qty <= resource.data.qty));
+        allow delete: if isAdminIn(storeId);
+      }
+      match /privateCosts/{id} {
+        allow read, create, update: if canReadCost(storeId);
+        allow delete: if false;
       }
       function discountLimit() {
         return get(/databases/$(database)/documents/stores/$(storeId)/settings/main)
@@ -87,8 +125,7 @@ service cloud.firestore {
         allow delete: if isAdminIn(storeId);
       }
       match /purchases/{id} {
-        allow read: if canOperateIn(storeId);
-        allow create, update: if canOperateIn(storeId);
+        allow read, create, update: if isAdminIn(storeId);
         allow delete: if isAdminIn(storeId);
       }
       match /customers/{id} {
@@ -109,38 +146,42 @@ service cloud.firestore {
         allow delete: if isAdminIn(storeId);
       }
       match /supplierPayments/{id} {
-        allow read: if canOperateIn(storeId);
+        allow read: if canReadCost(storeId);
         allow create: if canOperateIn(storeId);
         allow update, delete: if isAdminIn(storeId);
       }
       match /supplierReturns/{id} {
-        allow read: if canOperateIn(storeId);
+        allow read: if canReadCost(storeId);
         allow create: if canOperateIn(storeId);
         allow update, delete: if isAdminIn(storeId);
       }
       match /stocktakes/{id} {
-        allow read: if inStore(storeId);
+        allow read: if canReadCost(storeId);
         allow create: if canOperateIn(storeId);
         allow update, delete: if isAdminIn(storeId);
       }
       match /audit/{id} {
-        allow read: if canOperateIn(storeId);
-        allow create: if canSellIn(storeId) && (
-          request.resource.data.action != 'sale.discount.approve' || (
-            isAdminIn(storeId)
-            && request.resource.data.userId == request.auth.uid
-            && id == request.resource.data.invoiceId + '-approval'
-            && getAfter(/databases/$(database)/documents/stores/$(storeId)/invoices/$(request.resource.data.invoiceId))
-              .data.discountApproval.userId == request.auth.uid
-          )
-        );
+        allow read: if isAdminIn(storeId) || (hasPerm(storeId, 'audit') && canReadCost(storeId));
+        allow create: if validAuditEntry(id, request.resource.data);
+        function validAuditEntry(id, entry) {
+          return entry.action == 'stock.receive'
+            ? canReceiveIn(storeId) && entry.userId == request.auth.uid && !('amount' in entry)
+            : entry.action == 'sale'
+              ? canSellIn(storeId) && entry.userId == request.auth.uid
+              : entry.action == 'sale.discount.approve'
+                ? isAdminIn(storeId) && entry.userId == request.auth.uid
+                  && id == entry.invoiceId + '-approval'
+                  && getAfter(/databases/$(database)/documents/stores/$(storeId)/invoices/$(entry.invoiceId))
+                    .data.discountApproval.userId == request.auth.uid
+                : hasPerm(storeId, 'audit');
+        }
         allow update, delete: if false;
       }
       match /settings/{docId} {
-        allow read: if inStore(storeId);
+        allow read: if (docId == 'main' && inStore(storeId)) || isAdminIn(storeId);
         allow create, delete: if isAdminIn(storeId);
         allow update: if isAdminIn(storeId) ||
-          (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invoiceSeq']));
+          (docId == 'main' && canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invoiceSeq']));
       }
       match /dispensing/{id} {
         allow read: if canOperateIn(storeId);
@@ -190,10 +231,6 @@ service cloud.firestore {
           && baseDiff > -0.000001 && baseDiff < 0.000001
           && claim.insurerEstimate is number && rawDiff >= -0.005001 && rawDiff <= 0.005001
           && claim.estimate is number && claim.estimate >= 0 && diff >= -0.005001 && diff <= 0.005001;
-      }
-      match /{col}/{docId} {
-        allow read: if inStore(storeId) && !(col in ['dispensing', 'insurancePlans', 'insuranceClaims']);
-        allow write: if false;
       }
     }
 

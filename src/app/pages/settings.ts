@@ -375,7 +375,7 @@ export class SettingsPage {
 
   role = roleLabel;
   settings = this.db.settings;
-  users = this.db.users;
+  users = computed(() => this.db.users().filter(u => !u.deleted));
   editingStore = signal(false);
   storeForm: Settings = { ...this.db.settings() };
   userForm = signal<User | null>(null);
@@ -601,7 +601,7 @@ export class SettingsPage {
     const u = this.deleteTarget();
     if (!u) return;
     try {
-      this.db.deleteUser(u.id);
+      this.db.softDeleteUser(u.id, { id: this.auth.user()?.id ?? '', name: this.auth.user()?.name ?? '' });
       this.deleteTarget.set(null);
       this.toast.show(`اتحذف حساب ${u.username}`, 'ok');
     } catch (e) {

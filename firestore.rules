@@ -31,6 +31,15 @@ service cloud.firestore {
     function canReceiveIn(storeId) { return hasPerm(storeId, 'receive'); }
     function canReadCost(storeId) { return hasPerm(storeId, 'profit'); }
 
+    // الحقول القديمة (buyPrice/cost/unitCost) اتسابت في بيانات المتجر عن قصد.
+    // القاعدة الصح إننا نمنع تغييرها أو كتابتها، مش نمنع أي تحديث لمستند لسه شايلها.
+    function sameCostFields(data, existing) {
+      return data.get('buyPrice', null) == existing.get('buyPrice', null)
+        && data.get('cost', null) == existing.get('cost', null)
+        && data.get('unitCost', null) == existing.get('unitCost', null);
+    }
+    function stockWithoutCost(data) { return !data.keys().hasAny(['buyPrice', 'cost', 'unitCost']); }
+
     // المستخدمين: كل واحد يقرأ ملفه، ومدير الصيدلية يقرأ/يكتب مستخدمين صيدليته بس
     match /users/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid ||
@@ -49,10 +58,10 @@ service cloud.firestore {
 
       match /items/{id} {
         allow read: if inStore(storeId);
-        allow create, update: if hasPerm(storeId, 'items.edit') && !request.resource.data.keys().hasAny(['buyPrice']);
+        allow create: if hasPerm(storeId, 'items.edit') && stockWithoutCost(request.resource.data);
+        allow update: if hasPerm(storeId, 'items.edit') && sameCostFields(request.resource.data, resource.data);
         allow delete: if isAdminIn(storeId);
       }
-      function stockWithoutCost(data) { return !data.keys().hasAny(['buyPrice', 'cost', 'unitCost']); }
       function expiryIsValid(value) {
         let part = value.split('-');
         return timestamp.date(int(part[0]), int(part[1]), int(part[2])) >= request.time.date();
@@ -68,7 +77,7 @@ service cloud.firestore {
         allow read: if inStore(storeId);
         allow create: if stockWithoutCost(request.resource.data) &&
           (hasPerm(storeId, 'items.edit') || (canReceiveIn(storeId) && validReceivedBatch(id, request.resource.data)));
-        allow update: if stockWithoutCost(request.resource.data) && (hasPerm(storeId, 'items.edit') ||
+        allow update: if sameCostFields(request.resource.data, resource.data) && (hasPerm(storeId, 'items.edit') ||
           (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty'])
             && request.resource.data.qty is number && request.resource.data.qty >= 0
             && request.resource.data.qty <= resource.data.qty));

@@ -9,7 +9,7 @@
  * - طلبات Firestore (نطاق تاني) مش بنلمسها خالص — البيانات ليها منطقها في التطبيق.
  */
 
-const VERSION = 'eh-sw-v1';
+const VERSION = 'eh-sw-v2';
 const CORE = `eh-core-${VERSION}`;
 const ASSETS = `eh-assets-${VERSION}`;
 
@@ -61,6 +61,11 @@ self.addEventListener('activate', (event) => {
     const keys = await caches.keys();
     await Promise.all(keys.filter(k => k !== CORE && k !== ASSETS).map(k => caches.delete(k)));
     await self.clients.claim();
+    // بلّغ كل تاب مفتوح إن فيه نسخة جديدة بقت هي المسيطرة، عشان يعمل تحديث واحد بس
+    try {
+      const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of list) client.postMessage({ type: 'EH_SW_UPDATED', version: VERSION });
+    } catch { /* ignore */ }
     await warmCache().catch(() => 0);
   })());
 });
@@ -74,7 +79,12 @@ async function networkFirstNavigation(request) {
   try {
     const fresh = await fetch(request);
     if (fresh && fresh.ok) {
-      cache.put('/index.html', fresh.clone());
+      // نخزّن نفس النسخة الجديدة تحت المفتاحين، وإلا الرجوع للكاش وقت القطع
+      // ممكن يقدّم صفحة قديمة بتشاور على ملفات مش موجودة (صفحة بيضا)
+      const copy = fresh.clone();
+      const text = await copy.text();
+      cache.put('/index.html', new Response(text, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
+      cache.put('/', new Response(text, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
       return fresh;
     }
     throw new Error('bad response');

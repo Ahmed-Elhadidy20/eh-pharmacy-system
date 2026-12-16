@@ -37,6 +37,48 @@ if ('serviceWorker' in navigator && SW_OK) {
 
 const BUILD_TAG_OFFLINE = '20261215-0224';
 
+// ---------- تحديث الـ Service Worker ----------
+// الـSW الجديد بياخد المكان فورًا (skipWaiting + clients.claim) ويمسح كاش النسخة القديمة،
+// وبعدين بيبعت EH_SW_UPDATED لكل تاب مفتوح. هنا بنعمل تحديث للصفحة مرة واحدة بس لكل إصدار،
+// ومحفوظ في sessionStorage عشان مايتكررش ويعمل loop.
+const SW_SEEN_KEY = 'eh-sw-seen-version';
+const SW_PENDING_KEY = 'eh-sw-pending-version';
+let swReloading = false;
+
+function swReload(version: string): void {
+  if (swReloading || sessionStorage.getItem(SW_SEEN_KEY) === version) return;
+  // لو المستخدم في نص كتابة (فاتورة مفتوحة) بنأجّلها لحد ما يسيب الحقل
+  const active = document.activeElement;
+  if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+    sessionStorage.setItem(SW_PENDING_KEY, version);
+    return;
+  }
+  sessionStorage.setItem(SW_SEEN_KEY, version);
+  swReloading = true;
+  location.reload();
+}
+
+function swFlushPending(): void {
+  const pending = sessionStorage.getItem(SW_PENDING_KEY);
+  if (!pending) return;
+  const active = document.activeElement;
+  if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
+  sessionStorage.removeItem(SW_PENDING_KEY);
+  swReload(pending);
+}
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    const data = event.data as { type?: string; version?: string } | null;
+    if (data && data.type === 'EH_SW_UPDATED' && data.version) swReload(data.version);
+  });
+  document.addEventListener('focusout', () => setTimeout(swFlushPending, 300));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') swFlushPending();
+  });
+}
+
+
 // ---------- متابعة الإصدار ----------
 // الصيدلية بتسيب التاب مفتوح اليوم كله. لما ننشر إصدار جديد، التاب القديم بيحاول
 // يحمّل ملفات مش موجودة تاني فيقع على "Failed to fetch dynamically imported module".

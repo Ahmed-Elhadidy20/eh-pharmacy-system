@@ -35,7 +35,7 @@ import { TRIAL_DAYS, WHATSAPP_DISPLAY, waLink } from '../core/flags';
             <a href="#faq">أسئلة</a>
           </nav>
           <div class="nav-cta">
-            <a class="btn ghost sm" [routerLink]="[sys.demoPath]">جرّب الديمو</a>
+            <a class="btn ghost sm" [attr.href]="sys.demoPath">جرّب الديمو</a>
             <a class="btn sm" [href]="waOrder" target="_blank" rel="noopener">اطلب النظام</a>
           </div>
         </div>
@@ -51,7 +51,7 @@ import { TRIAL_DAYS, WHATSAPP_DISPLAY, waLink } from '../core/flags';
               <a class="btn lg" [href]="waTrial" target="_blank" rel="noopener">
                 <app-icon name="clock" [size]="18" /> اطلب حساب تجريبي {{ days }} يوم
               </a>
-              <a class="btn ghost lg" [routerLink]="[sys.demoPath]">
+              <a class="btn ghost lg" [attr.href]="sys.demoPath">
                 <app-icon name="cart" [size]="18" /> جرّب الديمو الآن
               </a>
             </div>
@@ -83,7 +83,7 @@ import { TRIAL_DAYS, WHATSAPP_DISPLAY, waLink } from '../core/flags';
               <b>الفيديو بيتجهز</b>
               <span class="small muted">لحد ما ينزل، تقدر تفتح الديمو الكامل وتلف في النظام بنفسك، أو أعملك عرض مباشر على واتساب في وقت يناسبك.</span>
               <div class="cta-row" style="margin-top:10px">
-                <a class="btn" [routerLink]="[sys.demoPath]">افتح الديمو الكامل</a>
+                <a class="btn" [attr.href]="sys.demoPath">افتح الديمو الكامل</a>
                 <a class="btn ghost" [href]="waDemo" target="_blank" rel="noopener">اطلب عرض مباشر على واتساب</a>
               </div>
             </div>
@@ -158,7 +158,7 @@ import { TRIAL_DAYS, WHATSAPP_DISPLAY, waLink } from '../core/flags';
               <li>مفيش أي بيانات بتتبعت أو بتتحفظ</li>
             </ul>
             <div class="cta-row">
-              <a class="btn lg" [routerLink]="[sys.demoPath]">افتح الديمو الآن</a>
+              <a class="btn lg" [attr.href]="sys.demoPath">افتح الديمو الآن</a>
               <a class="btn ghost lg" [href]="waTrial" target="_blank" rel="noopener">عايز تجربة {{ days }} يوم</a>
             </div>
           </div>
@@ -280,7 +280,7 @@ import { TRIAL_DAYS, WHATSAPP_DISPLAY, waLink } from '../core/flags';
           <div class="contact-cards">
             <a class="cc" [href]="waOrder" target="_blank" rel="noopener"><span>واتساب</span><b>{{ phone }}</b></a>
             <a class="cc" href="tel:+201000412617"><span>مكالمة</span><b>{{ phone }}</b></a>
-            <a class="cc" [routerLink]="[sys.demoPath]"><span>الديمو</span><b>افتح النظام الآن</b></a>
+            <a class="cc" [attr.href]="sys.demoPath"><span>الديمو</span><b>افتح النظام الآن</b></a>
           </div>
         </div>
       </section>
@@ -294,7 +294,7 @@ import { TRIAL_DAYS, WHATSAPP_DISPLAY, waLink } from '../core/flags';
 
       <div class="mobile-bar">
         <a class="btn" [href]="waTrial" target="_blank" rel="noopener">تجربة {{ days }} يوم</a>
-        <a class="btn ghost" [routerLink]="[sys.demoPath]">جرّب الديمو</a>
+        <a class="btn ghost" [attr.href]="sys.demoPath">جرّب الديمو</a>
       </div>
     </div>
   `,

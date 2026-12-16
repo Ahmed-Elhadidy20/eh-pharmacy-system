@@ -70,7 +70,7 @@ import { Icon } from '../shared/icon';
 
             <div class="accounts">
               <div class="accounts-title">مش عندك حساب؟</div>
-              <a class="btn ghost block" routerLink="/demo" style="margin:10px 0 8px">جرّب الديمو</a>
+              <a class="btn ghost block" href="/demo" style="margin:10px 0 8px">جرّب الديمو</a>
               <div class="tiny muted">الديمو بيفتح النظام ببيانات جاهزة في المتصفح، من غير حساب ومن غير ما يتكتب أي حاجة على السيرفر.</div>
               <div class="tiny muted" style="margin-top:6px">
                 حسابك الخاص بتاخده من اللي ركّبلك النظام. الدخول حقيقي عن طريق Firebase Auth والصلاحيات محفوظة على السيرفر.

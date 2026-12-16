@@ -42,8 +42,10 @@ service cloud.firestore {
         // استلام الكاشير ممنوع يكتب أي تكلفة: سعر الشراء لازم صفر
         allow create: if canOperateIn(storeId) || (isCashierIn(storeId) && request.resource.data.get('buyPrice', 0) == 0);
         allow delete: if canOperateIn(storeId);
+        // الكاشير يغيّر الكمية بس: ممنوع يلمس التكلفة أو هوية الدفعة أو الصلاحية
         allow update: if canOperateIn(storeId) ||
-          (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty']));
+          (canSellIn(storeId) && !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['buyPrice', 'itemId', 'batchNo', 'expiry']));
       }
       function discountLimit() {
         return get(/databases/$(database)/documents/stores/$(storeId)/settings/main)
@@ -78,12 +80,13 @@ service cloud.firestore {
           (isAdminIn(storeId) && 'discountApproval' in request.resource.data && validApproval(id, request.resource.data))
         );
         allow update: if isAdminIn(storeId) ||
-          (canOperateIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedTotal']));
+          (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedTotal']));
         allow delete: if isAdminIn(storeId);
       }
       match /returns/{id} {
         allow read: if inStore(storeId);
-        allow create: if canOperateIn(storeId);
+        // الكاشير بيعمل مرتجع كمان، بنفس مسار الاسترجاع
+        allow create: if canSellIn(storeId);
         allow update, delete: if isAdminIn(storeId);
       }
       match /suppliers/{id} {

@@ -30,7 +30,7 @@ export type Perm =
 const MATRIX: Record<Role, Perm[]> = {
   admin: ['sell', 'receive', 'returns', 'items.edit', 'items.delete', 'purchases', 'suppliers.edit', 'reports', 'profit', 'alerts', 'settings', 'users', 'shifts', 'audit', 'void'],
   pharmacist: ['sell', 'receive', 'returns', 'items.edit', 'purchases', 'suppliers.edit', 'reports', 'profit', 'alerts', 'shifts', 'audit', 'void'],
-  cashier: ['sell', 'receive'],
+  cashier: ['sell', 'receive', 'returns'],
   viewer: [],
 };
 

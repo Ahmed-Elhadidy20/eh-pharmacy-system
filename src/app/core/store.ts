@@ -211,13 +211,13 @@ export class Db {
   readonly validSales = computed(() => this.state().sales.filter(s => !s.voided));
   readonly settings = computed(() => this.state().settings);
 
-  private commit(next: DbState) {
+  private commit(next: DbState): Promise<boolean> {
     this.state.set(next);
-    this.flush(next);
+    return this.flush(next);
   }
 
-  private patch(part: Partial<DbState>) {
-    this.commit({ ...this.state(), ...part });
+  private patch(part: Partial<DbState>): Promise<boolean> {
+    return this.commit({ ...this.state(), ...part });
   }
 
   // ---------- التحميل من Firestore ----------
@@ -360,15 +360,15 @@ export class Db {
       snap => {
         if (!snap.exists()) return;
         const d = snap.data() as { settings?: Settings; invoiceSeq?: number; seededAt?: string; version?: number };
-        this.settingsWritten = this.settingsJson({
-          settings: d.settings, invoiceSeq: d.invoiceSeq, seededAt: d.seededAt, version: d.version,
-        } as DbState);
         this.state.set({
           ...this.state(),
           settings: d.settings ?? this.state().settings,
           invoiceSeq: d.invoiceSeq ?? this.state().invoiceSeq,
           seededAt: d.seededAt ?? this.state().seededAt,
         });
+        // بنسجّل الشكل بعد التطبيع: مستند الإعدادات اللي شكله مختلف عن اللي التطبيق بيفهمه
+        // مايتعادش كتابته لوحده، وإلا أول عملية كتابة لأي مستخدم غير مدير هتترفض كلها.
+        this.settingsWritten = this.settingsJson(this.state());
       },
       () => { /* ignore */ },
     ));
@@ -491,12 +491,12 @@ export class Db {
   }
 
   /** بيكتب الفرق بين الحالة الحالية وآخر نسخة اتكتبت (مش كل حاجة كل مرة) */
-  private flush(st: DbState, force = false) {
+  private flush(st: DbState, force = false): Promise<boolean> {
     if (this.demo) {
       this.demoSave(st);
-      return;
+      return Promise.resolve(true);
     }
-    if (!this.writable) return;
+    if (!this.writable) return Promise.resolve(false);
 
     const target = this.snapshotMaps(st);
     const ops: Array<{ path: string; data?: Record<string, unknown> }> = [];
@@ -527,19 +527,19 @@ export class Db {
     this.written = target;
     this.settingsWritten = sJson;
 
-    if (!ops.length) return;
-    this.push(ops);
+    if (!ops.length) return Promise.resolve(true);
+    return this.push(ops);
   }
 
-  private push(ops: Array<{ path: string; data?: Record<string, unknown> }>) {
+  private push(ops: Array<{ path: string; data?: Record<string, unknown> }>): Promise<boolean> {
     // الوضع المحلي: الكتابة على الجهاز أولًا، والرفع مسؤولية محرك المزامنة
     if (this.localEngine) {
       this.localEngine.write(ops, (m) => this.syncError.set(m));
-      return;
+      return Promise.resolve(true);
     }
     const chunks: Array<typeof ops> = [];
     for (let i = 0; i < ops.length; i += 400) chunks.push(ops.slice(i, i + 400));
-    void (async () => {
+    return (async () => {
       try {
         for (const chunk of chunks) {
           const b = writeBatch(fbDb);
@@ -551,12 +551,13 @@ export class Db {
           await b.commit();
         }
         this.syncError.set('');
+        return true;
       } catch (e) {
-        // فشل الحفظ → نصفّر الذاكرة عشان المحاولة الجاية تكتب تاني
         this.written = {};
         this.settingsWritten = '';
         this.syncError.set((e as Error)?.message || 'فشل حفظ البيانات على السيرفر');
         console.error('Firestore sync failed', e);
+        return false;
       }
     })();
   }
@@ -1633,13 +1634,13 @@ export class Db {
     return round2(result);
   }
 
-  createReturn(
+  async createReturn(
     saleId: string,
     reqLines: Array<{ itemId: string; qty: number }>,
     reason: string,
     userName: string,
     opts?: { userId?: string; shiftId?: string; refundMethod?: ReturnDoc['refundMethod'] },
-  ): ReturnDoc {
+  ): Promise<ReturnDoc> {
     const st = this.state();
     const sale = st.sales.find(s => s.id === saleId);
     if (!sale) throw new Error('الفاتورة غير موجودة');
@@ -1669,7 +1670,8 @@ export class Db {
           batchNo: 'RET-' + sale.invoiceNo,
           expiry: ymd(addDays(new Date(), 365)),
           qty: 0,
-          buyPrice: line.cost,
+          // الكاشير ممنوع يكتب تكلفة: الدفعة البديلة بتتفتح بتكلفة صفر لو مش مسموح له يشوف التكلفة
+          buyPrice: this.canReadPurchases ? line.cost : 0,
           createdAt: new Date().toISOString(),
         };
         batches.push(batch);
@@ -1712,7 +1714,8 @@ export class Db {
 
     const aud = this.makeAudit('return', 'invoice', sale.invoiceNo,
       `مرتجع ${total} من فاتورة ${sale.invoiceNo} — ${doc.reason}`, userName, opts?.userId ?? '', total);
-    this.commit({ ...st, batches, returns: [doc, ...st.returns], sales, audit: [aud, ...st.audit] });
+    const saved = await this.commit({ ...st, batches, returns: [doc, ...st.returns], sales, audit: [aud, ...st.audit] });
+    if (!saved) throw new Error('المرتجع ما اتسجلش على السيرفر — مفيش حاجة اتسجلت. راجع الاتصال وحاول تاني.');
     return doc;
   }
 

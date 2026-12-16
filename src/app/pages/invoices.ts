@@ -605,7 +605,7 @@ export class InvoicesPage {
     return this.retGroups().reduce((a, g) => a + this.db.refundForLine(s, g.itemId, g.returned, Math.min(this.retQty()[g.itemId] || 0, g.available)), 0);
   }
 
-  confirmReturn() {
+  async confirmReturn() {
     const s = this.returnSale();
     const u = this.auth.user();
     if (!s || !u) return;
@@ -615,7 +615,7 @@ export class InvoicesPage {
       .filter(l => l.qty > 0);
     if (!lines.length) { this.toast.show('اكتب الكمية المرتجعة الأول', 'err'); return; }
     try {
-      this.db.createReturn(s.id, lines, this.reason, u.name, {
+      await this.db.createReturn(s.id, lines, this.reason, u.name, {
         userId: u.id,
         shiftId: this.db.myOpenShift(u.id)?.id,
         refundMethod: s.payment === 'credit' ? 'none' : 'cash',

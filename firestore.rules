@@ -34,9 +34,12 @@ service cloud.firestore {
     // الحقول القديمة (buyPrice/cost/unitCost) اتسابت في بيانات المتجر عن قصد.
     // القاعدة الصح إننا نمنع تغييرها أو كتابتها، مش نمنع أي تحديث لمستند لسه شايلها.
     function sameCostFields(data, existing) {
-      return data.get('buyPrice', null) == existing.get('buyPrice', null)
-        && data.get('cost', null) == existing.get('cost', null)
-        && data.get('unitCost', null) == existing.get('unitCost', null);
+      // مسموح إن التطبيق يشيل الحقول القديمة (العزل بيخلي التكلفة في privateCosts)،
+      // وممنوع إنه يكتب أو يغيّر أي قيمة تكلفة.
+      return (!('buyPrice' in data) && !('cost' in data) && !('unitCost' in data))
+        || (data.get('buyPrice', null) == existing.get('buyPrice', null)
+          && data.get('cost', null) == existing.get('cost', null)
+          && data.get('unitCost', null) == existing.get('unitCost', null));
     }
     function stockWithoutCost(data) { return !data.keys().hasAny(['buyPrice', 'cost', 'unitCost']); }
 

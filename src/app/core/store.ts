@@ -1917,9 +1917,10 @@ export class Db {
     const aud: AuditEntry[] = [];
     const stockMoved = lines.filter(l => !l.holding);
     if (stockMoved.length) {
+      const stockValue = round2(stockMoved.reduce((a, l) => a + (l.total ?? 0), 0));
       aud.push(this.makeAudit('return.stock', 'stock', stockMoved.map(l => l.name).join('، '),
         `مرتجع بدون فاتورة — ${stockMoved.map(l => `${l.qty} × ${l.name}`).join('، ')} دخلت المخزون — ${reason}`,
-        input.userName, input.userId));
+        input.userName, input.userId, stockValue));
     }
     if (cashTotal > 0) {
       aud.push(this.makeAudit('return.cash', 'cash', 'مرتجع بدون فاتورة',

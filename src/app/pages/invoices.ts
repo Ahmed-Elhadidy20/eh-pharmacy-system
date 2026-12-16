@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
 import { Sale , DraftClaim } from '../core/models';
-import { downloadCsv, fmtDate, fmtDateTime, money, moneyShort, paymentLabel } from '../core/util';
+import { downloadCsv, fmtDate, fmtDateTime, money, moneyShort, paymentLabel, uid } from '../core/util';
 import { Icon } from '../shared/icon';
 import { Picker } from '../shared/picker';
 import { ReceiptView } from '../shared/receipt';
@@ -148,6 +148,9 @@ interface RetGroup {
                 <input type="date" [ngModel]="rTo()" (ngModelChange)="setRTo($event)">
               </div>
               <button class="btn ghost sm" (click)="clearReturnFilters()">مسح الفلاتر</button>
+              @if (auth.can('returns')) {
+                <button class="btn sm" (click)="openWalkIn()"><app-icon name="plus" [size]="15" /> مرتجع بدون فاتورة</button>
+              }
             </div>
             <div class="sum-bar">
               <span>نتيجة الفلتر: <b>{{ returns().length }}</b> مرتجع</span>
@@ -327,6 +330,55 @@ interface RetGroup {
       </div>
     }
 
+    @if (walkIn(); as w) {
+      <div class="overlay" (click)="closeWalkIn()">
+        <div class="modal" (click)="$event.stopPropagation()" style="max-width:560px">
+          <div class="row between">
+            <h3>مرتجع بدون فاتورة</h3>
+            <button class="icon-btn" (click)="closeWalkIn()"><app-icon name="close" [size]="16" /></button>
+          </div>
+          @if (!w.itemId) {
+            <label>اسم الصنف أو الباركود</label>
+            <div class="search-wrap">
+              <app-icon name="search" [size]="16" />
+              <input [ngModel]="wQuery()" (ngModelChange)="setWQuery($event)" placeholder="اكتب اسم الصنف أو امسح الباركود">
+            </div>
+            <div class="stack" style="gap:6px;margin-top:10px">
+              @for (hit of wResults(); track hit.id) {
+                <button class="btn ghost" style="justify-content:space-between" (click)="pickWalkIn(hit.id)">
+                  <span>{{ hit.tradeName }}</span>
+                  <span class="tiny muted">متاح {{ db.stockOf(hit.id) }} — {{ money(hit.sellPrice) }}</span>
+                </button>
+              } @empty {
+                <p class="tiny muted">مفيش نتائج — جرّب اسم تاني أو امسح الباركود.</p>
+              }
+            </div>
+          } @else {
+            <p class="small"><b>{{ walkInItem()?.tradeName }}</b> — المتاح {{ db.stockOf(w.itemId) }}</p>
+            <label>التشغيلة اللي هترجع عليها</label>
+            <select [ngModel]="wBatch()" (ngModelChange)="setWBatch($event)">
+              <option value="">مش متأكد → منطقة المراجعة</option>
+              @for (b of walkInBatches(); track b.id) {
+                <option [value]="b.id">{{ b.batchNo }} — انتهاء {{ b.expiry }} — متاح {{ b.qty }}</option>
+              }
+            </select>
+            @if (!wBatch()) {
+              <p class="tiny warn-text">من غير تشغيلة مؤكدة: الكمية تروح منطقة المراجعة، المخزون ما بيتغيرش، والفلوس ما بتتدفعش.</p>
+            }
+            <div class="row" style="gap:10px">
+              <div style="flex:1"><label>الكمية</label><input type="number" min="1" [ngModel]="w.qty" (ngModelChange)="setWQty($event)"></div>
+              <div style="flex:1"><label>مبلغ الاسترداد</label><input type="number" min="0" [ngModel]="w.refund" (ngModelChange)="setWRefund($event)"></div>
+            </div>
+            <label>سبب المرتجع</label>
+            <input [ngModel]="w.reason" (ngModelChange)="setWReason($event)" placeholder="مثال: العميل رجع الشاش">
+            <div class="row" style="gap:8px;margin-top:12px">
+              <button class="btn" [disabled]="wSaving() || !w.reason.trim() || !(w.qty > 0)" (click)="confirmWalkIn()">{{ wSaving() ? 'بيتسجل…' : 'تأكيد المرتجع' }}</button>
+              <button class="btn ghost" (click)="closeWalkIn()">إلغاء</button>
+            </div>
+          }
+        </div>
+      </div>
+    }
     @if (a4(); as h) {
       <app-a4-dialog [html]="h" title="فاتورة A4" (close)="a4.set(null)" />
     }
@@ -641,6 +693,66 @@ export class InvoicesPage {
       this.switchTab('returns');
     } catch (e) {
       this.toast.show((e as Error).message, 'err');
+    }
+  }
+
+  walkIn = signal<{ requestId: string; itemId: string; qty: number; refund: number | null; reason: string } | null>(null);
+  wQuery = signal('');
+  wBatch = signal('');
+  wSaving = signal(false);
+  walkInItem = computed(() => { const w = this.walkIn(); return w ? this.db.item(w.itemId) : undefined; });
+  walkInBatches = computed(() => { const w = this.walkIn(); return w ? this.db.batchesOf(w.itemId) : []; });
+  wResults = computed(() => {
+    const q = this.wQuery().trim().toLowerCase();
+    if (!q) return [];
+    return this.db.items().filter(i => i.active && (((i.tradeName || '').toLowerCase().includes(q)) || (i.barcode || '').includes(q))).slice(0, 8);
+  });
+  openWalkIn() {
+    this.wQuery.set(''); this.wBatch.set('');
+    this.walkIn.set({ requestId: uid('retreq-'), itemId: '', qty: 1, refund: null, reason: '' });
+  }
+  closeWalkIn() { if (this.wSaving()) return; this.walkIn.set(null); }
+  setWQuery(v: string) { this.wQuery.set(v); }
+  setWBatch(v: string) { this.wBatch.set(v); }
+  pickWalkIn(itemId: string) {
+    const w = this.walkIn(); if (!w) return;
+    const it = this.db.item(itemId);
+    const auto = it ? Math.round(it.sellPrice * 100) / 100 : 0;
+    this.walkIn.set({ ...w, itemId, qty: 1, refund: auto });
+    this.wBatch.set(this.db.batchesOf(itemId).find(b => b.qty > 0)?.id ?? '');
+  }
+  setWQty(v: number) {
+    const w = this.walkIn(); if (!w) return;
+    const qty = Math.max(0, Math.floor(Number(v) || 0));
+    const it = this.walkInItem();
+    const auto = it ? Math.round(it.sellPrice * qty * 100) / 100 : 0;
+    this.walkIn.set({ ...w, qty, refund: auto });
+  }
+  setWRefund(v: number) { const w = this.walkIn(); if (!w) return; this.walkIn.set({ ...w, refund: Math.max(0, Number(v) || 0) }); }
+  setWReason(v: string) { const w = this.walkIn(); if (!w) return; this.walkIn.set({ ...w, reason: v }); }
+  async confirmWalkIn() {
+    const w = this.walkIn(); const u = this.auth.user();
+    if (!w || !u || !w.itemId || this.wSaving()) return;
+    this.wSaving.set(true);
+    try {
+      const doc = await this.db.returnWithoutInvoice({
+        requestId: w.requestId,
+        lines: [{ itemId: w.itemId, qty: w.qty, batchId: this.wBatch() || undefined, refund: w.refund ?? undefined }],
+        reason: w.reason,
+        userName: u.name,
+        userId: u.id,
+        shiftId: this.db.myOpenShift(u.id)?.id,
+        refundMethod: 'cash',
+      });
+      this.toast.show(doc.holdingTotal
+        ? 'اتسجل في منطقة المراجعة — المخزون ما اتغيرش والفلوس ما اتدفعتش'
+        : `اتسجل المرتجع — كاش خارج ${money(doc.total)}`, 'ok');
+      this.walkIn.set(null);
+      this.switchTab('returns');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.wSaving.set(false);
     }
   }
 

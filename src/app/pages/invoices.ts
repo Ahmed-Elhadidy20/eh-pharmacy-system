@@ -1,4 +1,5 @@
 import { Component, computed, inject, signal } from '@angular/core';
+import { ActivatedRoute } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
@@ -354,6 +355,7 @@ export class InvoicesPage {
   private db = inject(Db);
   auth = inject(Auth);
   private toast = inject(Toast);
+  private route = inject(ActivatedRoute);
 
   money = money;
   moneyShort = moneyShort;
@@ -395,6 +397,7 @@ export class InvoicesPage {
   claimOf(invoiceId: string) { return this.claims().find(c => c.invoiceId === invoiceId); }
 
   constructor() {
+    if (this.route.snapshot.data['tab'] === 'returns' && this.auth.can('returns')) this.tab.set('returns');
     if (this.auth.can('purchases')) {
       void this.db.insuranceRecords().then(r => this.claims.set(r.claims)).catch(() => undefined);
     }
@@ -408,7 +411,10 @@ export class InvoicesPage {
   reason = '';
 
   private matchesQuery(s: Sale, q: string): boolean {
+    const digits = q.replace(/[^0-9]/g, '');
+    const invoiceDigits = s.invoiceNo.replace(/[^0-9]/g, '');
     return s.invoiceNo.toLowerCase().includes(q)
+      || (digits.length >= 1 && invoiceDigits.includes(digits))
       || (s.customerName || '').toLowerCase().includes(q)
       || s.userName.toLowerCase().includes(q);
   }

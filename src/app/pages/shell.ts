@@ -12,7 +12,7 @@ import { roleLabel } from '../core/util';
 import { Icon } from '../shared/icon';
 import { TrialGate } from './trial-gate';
 
-interface NavItem { path: string; label: string; icon: string; roles: Role[]; permission?: 'receive'; badge?: number; }
+interface NavItem { path: string; label: string; icon: string; roles: Role[]; permission?: 'receive' | 'returns'; badge?: number; }
 
 @Component({
   selector: 'app-shell',
@@ -165,8 +165,8 @@ export class Shell {
     { path: '/pos', label: 'الكاشير', icon: 'cart', roles: ['admin', 'pharmacist', 'cashier'] },
     this.receiveNav,
     { path: '/items', label: 'الأصناف والمخزون', icon: 'box', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
-    { path: '/receive', label: 'استلام الأصناف', icon: 'truck', roles: ['admin', 'pharmacist', 'cashier'] },
     { path: '/invoices', label: 'الفواتير والمرتجعات', icon: 'receipt', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
+    { path: '/returns', label: 'المرتجعات', icon: 'logout', roles: [], permission: 'returns' },
     { path: '/customers', label: 'العملاء والآجل', icon: 'users', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
     { path: '/shifts', label: 'الورديات والدرج', icon: 'clock', roles: ['admin', 'pharmacist', 'cashier'] },
     { path: '/insurance', label: 'التعاقدات والتأمين', icon: 'receipt', roles: ['admin', 'pharmacist'] },
@@ -183,7 +183,7 @@ export class Shell {
 
   private allowsNav(path: string): boolean {
     const byPath: Record<string, Perm> = {
-      '/dashboard':'reports','/pos':'sell','/receive':'receive','/items':'items.edit','/invoices':'returns',
+      '/dashboard':'reports','/pos':'sell','/receive':'receive','/items':'items.edit','/invoices':'returns','/returns':'returns',
       '/customers':'reports','/shifts':'shifts','/insurance':'purchases','/dispensing':'dispensing','/stocktake':'profit',
       '/purchases':'purchases','/suppliers':'suppliers.edit','/alerts':'alerts','/reports':'reports','/audit':'audit','/settings':'settings',
     };
@@ -207,8 +207,8 @@ export class Shell {
       { path: '/pos', label: 'الكاشير', short: 'بيع', icon: 'cart', roles: ['admin', 'pharmacist', 'cashier'] },
       this.receiveNav,
       { path: '/items', label: 'الأصناف', short: 'الأصناف', icon: 'box', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
-      { path: '/receive', label: 'استلام الأصناف', short: 'استلام', icon: 'truck', roles: ['admin', 'pharmacist', 'cashier'] },
       { path: '/invoices', label: 'الفواتير', short: 'الفواتير', icon: 'receipt', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
+      { path: '/returns', label: 'المرتجعات', short: 'مرتجع', icon: 'logout', roles: [], permission: 'returns' },
       { path: '/shifts', label: 'الورديات والدرج', short: 'الوردية', icon: 'clock', roles: ['admin', 'pharmacist', 'cashier'] },
       { path: '/alerts', label: 'التنبيهات', short: 'تنبيهات', icon: 'bell', roles: ['admin', 'pharmacist', 'cashier', 'viewer'] },
       { path: '/settings', label: 'الإعدادات والمستخدمين', short: 'إعدادات', icon: 'settings', roles: ['admin'] },

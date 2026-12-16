@@ -279,7 +279,7 @@ interface RetGroup {
             </div>
           </div>
           <div class="modal-foot">
-            <button class="btn" style="background:#b91c1c" [disabled]="!voidReason().trim()" (click)="confirmVoid()">تأكيد الإلغاء</button>
+            <button class="btn" style="background:#b91c1c" [disabled]="!voidReason().trim() || voiding()" (click)="confirmVoid()">@if (voiding()) { <span class="spin"></span> } @else { تأكيد الإلغاء }</button>
             <button class="btn ghost" (click)="voidTarget.set(null)">رجوع</button>
           </div>
         </div>
@@ -381,6 +381,7 @@ export class InvoicesPage {
 
   a4 = signal<string | null>(null);
   tab = signal<'sales' | 'returns'>('sales');
+  voiding = signal(false);
   query = signal('');
   from = signal('');
   to = signal('');
@@ -554,30 +555,39 @@ export class InvoicesPage {
     this.voidReason.set('');
   }
 
-  confirmVoid() {
+  async confirmVoid() {
     const s = this.voidTarget();
     const u = this.auth.user();
     if (!s || !u) return;
     if (!this.voidReason().trim()) { this.toast.show('اكتب سبب الإلغاء', 'err'); return; }
+    if (this.voiding()) return;
+    this.voiding.set(true);
     try {
-      this.db.voidSale(s.id, this.voidReason(), u.name, u.id);
+      // الرسالة بتظهر بعد ما السيرفر يأكد الحفظ، مش قبله
+      await this.db.voidSale(s.id, this.voidReason(), u.name, u.id);
       this.voidTarget.set(null);
       this.detail.set(null);
       this.toast.show(`اتلغت الفاتورة ${s.invoiceNo} ورجعت الكميات للمخزون`, 'ok');
     } catch (e) {
-      this.toast.show((e as Error).message, 'err');
+      this.toast.show(`مش اتلغت: ${(e as Error).message}`, 'err');
+    } finally {
+      this.voiding.set(false);
     }
   }
 
-  unvoid(s: Sale) {
+  async unvoid(s: Sale) {
     const u = this.auth.user();
     if (!u) return;
+    if (this.voiding()) return;
+    this.voiding.set(true);
     try {
-      this.db.unvoidSale(s.id, u.name, u.id);
+      await this.db.unvoidSale(s.id, u.name, u.id);
       this.detail.set(null);
       this.toast.show(`رجعت الفاتورة ${s.invoiceNo} للحساب`, 'ok');
     } catch (e) {
-      this.toast.show((e as Error).message, 'err');
+      this.toast.show(`مش رجعت: ${(e as Error).message}`, 'err');
+    } finally {
+      this.voiding.set(false);
     }
   }
 

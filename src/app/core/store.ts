@@ -265,6 +265,15 @@ export class Db {
     return this.commit({ ...this.state(), ...part });
   }
 
+  /**
+   * زي commit بس بيرمي خطأ لو الحفظ على السيرفر فشل.
+   * أي شاشة بتوري «تم» لازم تستخدم دي، عشان مايبقاش فيه نجاح كداب.
+   */
+  async save(next: DbState): Promise<void> {
+    const ok = await this.commit(next);
+    if (!ok) throw new Error(this.syncError() || 'الحفظ على السيرفر فشل — جرّب تاني');
+  }
+
   // ---------- التحميل من Firestore ----------
   async loadAll(): Promise<void> {
     if (this.demo) {
@@ -1513,7 +1522,7 @@ export class Db {
   }
 
   /** إلغاء فاتورة: يرجّع الكميات للتشغيلات اللي اتباعت منها ويسجّل الحركة */
-  voidSale(saleId: string, reason: string, userName: string, userId: string): Sale {
+  async voidSale(saleId: string, reason: string, userName: string, userId: string): Promise<Sale> {
     const st = this.state();
     const sale = st.sales.find(s => s.id === saleId);
     if (!sale) throw new Error('الفاتورة غير موجودة');
@@ -1536,7 +1545,7 @@ export class Db {
     };
     const aud = this.makeAudit('invoice.void', 'invoice', sale.invoiceNo,
       `إلغاء فاتورة ${sale.invoiceNo} بمبلغ ${sale.total} — ${reason.trim()}`, userName, userId, sale.total);
-    this.commit({ ...st, batches, sales: st.sales.map(x => x.id === saleId ? voided : x), audit: [aud, ...st.audit] });
+    await this.save({ ...st, batches, sales: st.sales.map(x => x.id === saleId ? voided : x), audit: [aud, ...st.audit] });
     return voided;
   }
 
@@ -1713,7 +1722,7 @@ export class Db {
   }
 
   /** تراجع عن الإلغاء (يرجّع الفاتورة ويخصم الكميات تاني) */
-  unvoidSale(saleId: string, userName: string, userId: string): Sale {
+  async unvoidSale(saleId: string, userName: string, userId: string): Promise<Sale> {
     const st = this.state();
     const sale = st.sales.find(s => s.id === saleId);
     if (!sale) throw new Error('الفاتورة غير موجودة');
@@ -1743,7 +1752,7 @@ export class Db {
     };
     const aud = this.makeAudit('invoice.unvoid', 'invoice', sale.invoiceNo,
       `تراجع عن إلغاء فاتورة ${sale.invoiceNo}`, userName, userId, sale.total);
-    this.commit({ ...st, batches, sales: st.sales.map(x => x.id === saleId ? restored : x), audit: [aud, ...st.audit] });
+    await this.save({ ...st, batches, sales: st.sales.map(x => x.id === saleId ? restored : x), audit: [aud, ...st.audit] });
     return restored;
   }
 

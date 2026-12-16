@@ -6,7 +6,7 @@ import { DiscountMode, discountLimit, quoteDiscounts, refundAmount } from './dis
 import { buildSeed, SEED_VERSION } from './seed';
 import {
   AuditEntry, BackupMeta, Batch, CartLine, Customer, CustomerPayment, DbState, DispensingRecord, DraftClaim, InsurancePlan, Item, PaymentMethod, PayLine, Purchase, PurchaseLine,
-  ReturnDoc, Role, Sale, SaleLine, Settings, Shift, Supplier, SupplierPayment, SupplierReturn, SupplierReturnLine, User, Stocktake, StocktakeLine } from './models';
+  ReturnDoc, ReturnLine, Role, Sale, SaleLine, Settings, Shift, Supplier, SupplierPayment, SupplierReturn, SupplierReturnLine, User, Stocktake, StocktakeLine } from './models';
 import { daysUntil, paymentLabel, round2, todayISO, uid, ymd, addDays } from './util';
 import { ImportRow } from './item-import';
 import { LocalEngine } from './local-engine';
@@ -1858,6 +1858,96 @@ export class Db {
     const aud = this.makeAudit('return', 'invoice', sale.invoiceNo,
       `مرتجع ${total} من فاتورة ${sale.invoiceNo} — ${doc.reason}`, userName, opts?.userId ?? '', total);
     const saved = await this.commit({ ...st, batches, returns: [doc, ...st.returns], sales, audit: [aud, ...st.audit] });
+    if (!saved) throw new Error('المرتجع ما اتسجلش على السيرفر — مفيش حاجة اتسجلت. راجع الاتصال وحاول تاني.');
+    return doc;
+  }
+
+  /**
+   * مرتجع من غير فاتورة: الكمية ترجع للمخزون على تشغيلة مؤكدة، والفلوس تخرج من الدرج.
+   * - المخزون والفلوس بيتسجلوا في سطرين منفصلين في سجل الحركات، كل واحد بمبلغه وسببه ومين عمله.
+   * - تشغيلة أو صلاحية غير مؤكدة: الكمية تروح منطقة المراجعة، ما تدخلش المخزون، وما يتدفعش فلوسها.
+   * - requestId بيمنع التكرار: إعادة نفس الطلب بترجع نفس المستند من غير أي كتابة أو دفع تاني.
+   */
+  async returnWithoutInvoice(input: {
+    requestId: string;
+    lines: Array<{ itemId: string; qty: number; batchId?: string; refund?: number }>;
+    reason: string;
+    userName: string;
+    userId: string;
+    shiftId?: string;
+    refundMethod?: ReturnDoc['refundMethod'];
+  }): Promise<ReturnDoc> {
+    const st = this.state();
+    if (!this.writable || !input.userId) throw new Error('الحساب ده مش مسموح له يسجل مرتجع');
+    const requestId = (input.requestId || '').trim();
+    if (!requestId) throw new Error('الطلب غير صالح — جرّب تاني');
+    const reason = (input.reason || '').trim();
+    if (!reason) throw new Error('اكتب سبب المرتجع');
+    if (!input.lines.length) throw new Error('اختر صنف واحد على الأقل');
+
+    // منع التكرار: نفس مفتاح الطلب ما يعملش حركة تانية ولا يدفع تاني
+    const done = st.returns.find(r => r.requestId === requestId);
+    if (done) return done;
+
+    const batches = st.batches.map(b => ({ ...b }));
+    const lines: ReturnLine[] = [];
+    let cashTotal = 0;
+    let holdingTotal = 0;
+    for (const rl of input.lines) {
+      const item = st.items.find(i => i.id === rl.itemId);
+      if (!item || !item.active) throw new Error('الصنف غير موجود');
+      if (!Number.isFinite(rl.qty) || rl.qty <= 0) throw new Error('الكمية يجب أن تكون أكبر من صفر');
+      const perBox = Math.max(1, item.unitsPerBox ?? 1);
+      const stockQty = round2(rl.qty * perBox);
+      const batch = rl.batchId ? batches.find(b => b.id === rl.batchId && b.itemId === item.id) : undefined;
+      const expiryOk = !!batch && /^\d{4}-\d{2}-\d{2}$/.test((batch.expiry || '').trim());
+      // مفيش تخمين تشغيلة: لو التشغيلة مش محددة أو صلاحيتها مش مؤكدة تروح المراجعة
+      const holding = !batch || !expiryOk;
+      if (!holding && batch) batch.qty = round2(batch.qty + stockQty);
+      const unitPrice = round2(item.sellPrice / perBox);
+      const refund = rl.refund === undefined ? round2(rl.qty * unitPrice) : round2(rl.refund);
+      if (!Number.isFinite(refund) || refund < 0) throw new Error('مبلغ الاسترداد غير صالح');
+      if (holding) holdingTotal = round2(holdingTotal + refund); else cashTotal = round2(cashTotal + refund);
+      lines.push({
+        itemId: item.id, name: item.tradeName, batchId: batch?.id ?? null, qty: rl.qty,
+        price: unitPrice, total: refund, currentPrice: item.sellPrice, holding,
+      });
+    }
+
+    const aud: AuditEntry[] = [];
+    const stockMoved = lines.filter(l => !l.holding);
+    if (stockMoved.length) {
+      aud.push(this.makeAudit('return.stock', 'stock', stockMoved.map(l => l.name).join('، '),
+        `مرتجع بدون فاتورة — ${stockMoved.map(l => `${l.qty} × ${l.name}`).join('، ')} دخلت المخزون — ${reason}`,
+        input.userName, input.userId));
+    }
+    if (cashTotal > 0) {
+      aud.push(this.makeAudit('return.cash', 'cash', 'مرتجع بدون فاتورة',
+        `كاش خارج للعميل ${cashTotal} — ${reason}`, input.userName, input.userId, cashTotal));
+    }
+    if (holdingTotal > 0) {
+      aud.push(this.makeAudit('return.holding', 'stock', 'منطقة المراجعة',
+        `مرتجع محتاج مراجعة — تشغيلة/صلاحية غير مؤكدة — قيمة ${holdingTotal} — ${reason}`,
+        input.userName, input.userId));
+    }
+
+    const doc: ReturnDoc = {
+      id: uid('ret-'),
+      saleId: '',
+      invoiceNo: 'بدون فاتورة',
+      lines,
+      total: cashTotal,
+      reason,
+      createdAt: new Date().toISOString(),
+      userName: input.userName,
+      shiftId: input.shiftId,
+      refundMethod: input.refundMethod ?? 'cash',
+      source: 'walk-in',
+      requestId,
+      holdingTotal,
+    };
+
+    const saved = await this.commit({ ...st, batches, returns: [doc, ...st.returns], audit: [...aud, ...st.audit] });
     if (!saved) throw new Error('المرتجع ما اتسجلش على السيرفر — مفيش حاجة اتسجلت. راجع الاتصال وحاول تاني.');
     return doc;
   }

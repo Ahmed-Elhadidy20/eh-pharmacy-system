@@ -137,6 +137,8 @@ export interface ReturnLine {
   price: number;         // سعر الفاتورة وقت البيع (هو اللي بيتحسب منه المرتجع)
   currentPrice?: number; // سعر الصنف الحالي وقت المرتجع (للعرض لو اختلف)
   total?: number;
+  /** الكمية دي في منطقة المراجعة: تشغيلة أو صلاحية غير مؤكدة، ما دخلتش المخزون القابل للبيع */
+  holding?: boolean;
 }
 
 export interface ReturnDoc {
@@ -151,6 +153,12 @@ export interface ReturnDoc {
   shiftId?: string;
   /** طريقة رد الفلوس: نقدي بيخصم من الدرج */
   refundMethod?: 'cash' | 'card' | 'wallet' | 'none';
+  /** مصدر المرتجع: من فاتورة، أو مرتجع بدون فاتورة */
+  source?: 'invoice' | 'walk-in';
+  /** مفتاح منع التكرار: نفس المفتاح مايتسجلش مرتين */
+  requestId?: string;
+  /** قيمة الكميات المحجوزة في منطقة المراجعة (مش مدفوعة للعميل) */
+  holdingTotal?: number;
 }
 
 export interface Supplier {

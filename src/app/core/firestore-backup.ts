@@ -1,0 +1,147 @@
+import { collection, doc, getDocFromServer, getDocsFromServer, runTransaction, writeBatch, type Firestore } from 'firebase/firestore';
+import type { AuditEntry, BackupMeta } from './models';
+
+export const FIRESTORE_BACKUP_COLLECTIONS = ['items','batches','invoices','returns','purchases','suppliers',
+  'supplierPayments','supplierReturns','customers','customerPayments','shifts','stocktakes','privateCosts','audit'] as const;
+type Collection = typeof FIRESTORE_BACKUP_COLLECTIONS[number];
+type RecordData = Record<string, unknown>;
+type Row = { id:string; data:RecordData };
+export type FirestoreBackup = { schema:'eh-firestore-private-v2'; storeId:string; settings:RecordData; collections: Record<Collection, Row[]> };
+const COST_KEYS = new Set(['buyPrice','cost','unitCost','purchasePrice','unitCosts']);
+function record(value: unknown): value is RecordData { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+function containsCost(value:unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsCost);
+  return record(value) && Object.entries(value).some(([key,data]) => COST_KEYS.has(key) || containsCost(data));
+}
+function safeId(id:unknown): id is string { return typeof id === 'string' && !!id && !id.includes('/') && id !== '.' && id !== '..'; }
+function canonical(value:unknown):string {
+  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
+  if (record(value)) return '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}';
+  return JSON.stringify(value);
+}
+function privateCostIsValid({id,data}: Row): boolean {
+  const cost = (value:unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  if (data['source'] === 'items' || data['source'] === 'batches') return safeId(data['id']) && id === `${data['source']}:${data['id']}` && cost(data['buyPrice']);
+  return data['source'] === 'invoices' && safeId(data['id']) && id === `invoices:${data['id']}` &&
+    Array.isArray(data['unitCosts']) && data['unitCosts'].every(x => x === null || cost(x));
+}
+export function parseFirestoreBackup(raw:string, storeId:string):FirestoreBackup {
+  let p:unknown;
+  try { p=JSON.parse(raw); } catch { throw new Error('النسخة الاحتياطية غير صالحة. الأصل محفوظ زي ما هو.'); }
+  if (!record(p) || p['schema'] !== 'eh-firestore-private-v2') {
+    throw new Error('النسخة أقدم من فصل التكلفة أو تنسيقها غير مدعوم. النسخة الأصلية محفوظة، والاستعادة متوقفة من غير كتابة.');
+  }
+  const collections=p['collections']; const settings=p['settings'];
+  if (p['storeId'] !== storeId || !record(collections) || !record(settings) || containsCost(settings) || !record(settings['settings']) ||
+      !Number.isSafeInteger(settings['invoiceSeq']) || (settings['invoiceSeq'] as number) < 1 ||
+      Object.keys(collections).length !== FIRESTORE_BACKUP_COLLECTIONS.length) throw new Error('النسخة ناقصة أو تخص صيدلية تانية.');
+  for (const name of FIRESTORE_BACKUP_COLLECTIONS) {
+    const rows=collections[name]; const seen=new Set<string>();
+    if (!Array.isArray(rows)) throw new Error('فيه مجموعة ناقصة في النسخة.');
+    for(const row of rows) {
+      if (!record(row) || !safeId(row['id']) || !record(row['data']) || seen.has(row['id'])) throw new Error('فيه مستند ناقص أو متكرر في النسخة.');
+      seen.add(row['id']);
+      if (name === 'privateCosts' && !privateCostIsValid(row as Row)) throw new Error('أرشيف التكلفة في النسخة غير صالح.');
+      if ((name === 'items' || name === 'batches' || name === 'invoices') && containsCost(row['data'])) {
+        throw new Error('فيه تكلفة داخل مستند مشترك. الاستعادة متوقفة من غير كتابة.');
+      }
+    }
+  }
+  const backup = p as unknown as FirestoreBackup;
+  const invoiceLines = new Map(backup.collections.invoices.map(r=>[r.id,r.data['lines']]));
+  for (const cost of backup.collections.privateCosts) {
+    if (cost.data['source'] !== 'invoices') continue;
+    const lines = invoiceLines.get(cost.data['id'] as string);
+    if (!Array.isArray(lines) || lines.length !== (cost.data['unitCosts'] as unknown[]).length) throw new Error('أرشيف تكلفة فاتورة مش مطابق للفاتورة.');
+  }
+  return backup;
+}
+
+function restorableState(backup:FirestoreBackup):string {
+  const { audit, ...collections } = backup.collections;
+  return canonical({ ...backup, collections });
+}
+
+export class FirestoreBackupStore {
+  constructor(private readonly db:Firestore, private readonly storeId:string) {}
+  async read():Promise<FirestoreBackup> {
+    const store=doc(this.db,'stores',this.storeId);
+    const [settings,...snaps]=await Promise.all([getDocFromServer(doc(store,'settings','main')),
+      ...FIRESTORE_BACKUP_COLLECTIONS.map(name=>getDocsFromServer(collection(store,name)))]);
+    if (!settings.exists()) throw new Error('إعدادات الصيدلية مش موجودة على السيرفر.');
+    const collections=Object.fromEntries(snaps.map((snap,index)=>[FIRESTORE_BACKUP_COLLECTIONS[index],snap.docs.map(x=>({id:x.id,data:x.data()}))]));
+    return parseFirestoreBackup(JSON.stringify({schema:'eh-firestore-private-v2',storeId:this.storeId,settings:settings.data(),collections}),this.storeId);
+  }
+  async readPayload(id:string):Promise<string> {
+    if (!safeId(id)) throw new Error('رقم النسخة غير صالح.');
+    const store=doc(this.db,'stores',this.storeId);
+    const meta=(await getDocFromServer(doc(store,'settings',id))).data();
+    if (meta?.['kind'] !== 'backup' || !Number.isSafeInteger(meta['parts']) || meta['parts'] < 1 || meta['parts'] > 400) {
+      throw new Error('بيانات النسخة مش موجودة أو ناقصة.');
+    }
+    const parts=await Promise.all(Array.from({length:meta['parts']},(_,seq)=>getDocFromServer(doc(store,'settings',`${id}-p${seq}`))));
+    const raw=parts.map((p,seq)=>{
+      const row=p.data();
+      if (row?.['kind'] !== 'backupPart' || row['backupId'] !== id || row['seq'] !== seq || typeof row['data'] !== 'string') {
+        throw new Error('جزء من النسخة ناقص أو غير صالح.');
+      }
+      return row['data'];
+    }).join('');
+    if (typeof meta['sizeBytes'] === 'number' && raw.length !== meta['sizeBytes']) throw new Error('حجم النسخة مش مطابق للأجزاء المحفوظة.');
+    return raw;
+  }
+  async save(backup:FirestoreBackup,userName:string,userId:string,reason:string):Promise<BackupMeta> {
+    const raw=JSON.stringify(backup); const store=doc(this.db,'stores',this.storeId);
+    const at=new Date().toISOString(); const id='bk-' + crypto.randomUUID();
+    const parts=raw.match(/[\s\S]{1,150000}/gu) ?? [];
+    if (new TextEncoder().encode(raw).length > 6_000_000 || parts.length > 50) throw new Error('النسخة أكبر من حد الكتابة الآمنة مرة واحدة. محتاجة إجراء صيانة منفصل.');
+    const counts=Object.fromEntries(FIRESTORE_BACKUP_COLLECTIONS.map(name=>[name==='invoices'?'sales':name,backup.collections[name].length]));
+    const meta:BackupMeta={id,at,by:userName,userId,reason,parts:parts.length,sizeBytes:raw.length,counts};
+    const batch=writeBatch(this.db);
+    for(const [seq,data] of parts.entries()) batch.set(doc(store,'settings',`${id}-p${seq}`),{kind:'backupPart',backupId:id,seq,data});
+    batch.set(doc(store,'settings',id),{...meta,kind:'backup'});
+    await batch.commit();
+    if (await this.readPayload(id)!==raw) throw new Error('مقدرتش أأكد محتوى النسخة بعد الحفظ.');
+    return meta;
+  }
+  preview(target:FirestoreBackup,current:FirestoreBackup):number {
+    let changed=canonical(target.settings)===canonical(current.settings)?0:1;
+    for(const name of FIRESTORE_BACKUP_COLLECTIONS) {
+      if (name === 'audit') continue; // Carried for backup, never rewound or erased.
+      const atTarget=new Map(target.collections[name].map(r=>[r.id,r.data]));
+      const now=new Map(current.collections[name].map(r=>[r.id,r.data]));
+      if(Array.from(now.keys()).some(id=>!atTarget.has(id))) {
+        throw new Error('فيه سجلات جديدة مش موجودة في النسخة. الاستعادة المباشرة مش هتمسحها؛ محتاجة مراجعة منفصلة.');
+      }
+      for(const [id,data] of atTarget) if(!now.has(id) || canonical(data)!==canonical(now.get(id))) changed++;
+    }
+    if(changed>399 || new TextEncoder().encode(JSON.stringify(target)).length>6_000_000) {
+      throw new Error('الاستعادة أكبر من حد الكتابة الآمنة مرة واحدة. محتاجة إجراء صيانة منفصل.');
+    }
+    return changed;
+  }
+  async apply(target:FirestoreBackup,before:FirestoreBackup,audit:AuditEntry):Promise<void> {
+    this.preview(target,before);
+    const store=doc(this.db,'stores',this.storeId);
+    if (restorableState(await this.read())!==restorableState(before)) throw new Error('بيانات الصيدلية اتغيرت بعد المراجعة. ابدأ الاستعادة من جديد.');
+    const changes: Array<{ref: ReturnType<typeof doc>; data:RecordData; prior:RecordData|undefined}> = [];
+    for(const name of FIRESTORE_BACKUP_COLLECTIONS) {
+      if (name === 'audit') continue;
+      const now=new Map(before.collections[name].map(r=>[r.id,r.data]));
+      for (const row of target.collections[name]) {
+        const prior=now.get(row.id);
+        if (!prior || canonical(row.data)!==canonical(prior)) changes.push({ref:doc(store,name,row.id),data:row.data,prior});
+      }
+    }
+    if(canonical(target.settings)!==canonical(before.settings)) changes.push({ref:doc(store,'settings','main'),data:target.settings,prior:before.settings});
+    await runTransaction(this.db, async tx=>{
+      const reads = await Promise.all(changes.map(c=>tx.get(c.ref)));
+      if (reads.some((snapshot,i)=>canonical(snapshot.data())!==canonical(changes[i].prior))) {
+        throw new Error('بيانات الصيدلية اتغيرت بعد المراجعة. ابدأ الاستعادة من جديد.');
+      }
+      for (const {ref,data} of changes) tx.set(ref,data);
+      tx.set(doc(store,'audit',audit.id),JSON.parse(JSON.stringify(audit)));
+    });
+    if(restorableState(await this.read())!==restorableState(target)) throw new Error('الكتابة تمت، لكن مطابقة الأرصدة والفواتير بعد الاستعادة ما اتأكدتش. راجع نسخة ما قبل الاستعادة.');
+  }
+}

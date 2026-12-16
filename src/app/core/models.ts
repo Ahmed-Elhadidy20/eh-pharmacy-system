@@ -1,3 +1,5 @@
+import type { Perm } from './permissions';
+
 export type Role = 'admin' | 'pharmacist' | 'cashier' | 'viewer';
 export type PaymentMethod = 'cash' | 'card' | 'wallet' | 'credit';
 export type PayLine = { method: Exclude<PaymentMethod, 'credit'>; amount: number };
@@ -7,6 +9,7 @@ export interface User {
   username: string;
   name: string;
   role: Role;
+  perms?: Perm[];
   password: string;
   active: boolean;
   /** حذف ناعم: الحساب مقفول ومش بيظهر في القايمة، ومستنده بيفضل عشان التقارير القديمة */

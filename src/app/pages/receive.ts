@@ -98,7 +98,7 @@ import { Picker } from '../shared/picker';
       </section>
 
       <section class="card" style="margin-top:12px">
-        <div class="card-head"><h3>استلامات النهاردة</h3><span class="tiny muted">{{ today().length }} حركة</span></div>
+        <div class="card-head"><h3>{{ db.canReadAudit ? 'استلامات النهاردة' : 'استلامات الجلسة دي' }}</h3><span class="tiny muted">{{ today().length }} حركة</span></div>
         <div class="card-body">
           @if (today().length) {
             <div class="log">
@@ -113,7 +113,7 @@ import { Picker } from '../shared/picker';
               }
             </div>
           } @else {
-            <div class="tiny muted">مفيش استلامات مسجلة النهاردة.</div>
+            <div class="tiny muted">{{ db.canReadAudit ? 'مفيش استلامات مسجلة النهاردة.' : 'مفيش استلامات مسجلة في الجلسة دي.' }}</div>
           }
         </div>
       </section>
@@ -166,12 +166,12 @@ export class ReceivePage {
 
   available = computed(() => {
     const it = this.item();
-    return it ? this.db.stockOf(it.id) : 0;
+    return it ? this.db.stockOf(it.id) / Math.max(1, it.unitsPerBox ?? 1) : 0;
   });
 
   today = computed(() => {
     const day = todayISO();
-    return this.db.auditLog().filter(a => a.action === 'stock.receive' && a.at.slice(0, 10) === day);
+    return this.db.canReadAudit ? this.db.auditLog().filter(a => a.action === 'stock.receive' && a.at.slice(0, 10) === day) : this.db.sessionReceipts();
   });
 
   time(iso: string) {
@@ -229,14 +229,14 @@ export class ReceivePage {
     setTimeout(() => this.barcodeInput?.nativeElement?.focus(), 0);
   }
 
-  save() {
+  async save() {
     const it = this.item();
     if (!it || this.saving() || !this.auth.can('receive')) return;
     if (!this.expiry) { this.toast.show('اكتب تاريخ الصلاحية من العبوة الأول', 'err'); return; }
     if (!(this.qty > 0)) { this.toast.show('اكتب كمية أكبر من صفر', 'err'); return; }
     this.saving.set(true);
     try {
-      this.db.receiveStock({
+      await this.db.receiveStock({
         itemId: it.id,
         qty: Number(this.qty),
         batchNo: this.batchNo,

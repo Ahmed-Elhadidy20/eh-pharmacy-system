@@ -11,28 +11,21 @@ import { DEMO_STORE_ID, clearDemoSession, isDemoSession } from './demo';
 import { Db } from './store';
 import { localFirstEnabled } from './local-flag';
 import { Role } from './models';
+import { effectivePermissions, type Perm } from './permissions';
 
 export interface SessionUser {
   id: string;
   username: string;
   name: string;
   role: Role;
+  perms?: Perm[];
   /** آخر يوم في التجربة المجانية (لو الحساب حساب تجربة) */
   trialEndsAt?: string;
   /** اتريط بجوجل درايف بتاع العميل ولا لسه */
   driveLinked?: boolean;
 }
 
-export type Perm =
-  | 'sell' | 'receive' | 'returns' | 'items.edit' | 'items.delete' | 'purchases' | 'suppliers.edit'
-  | 'reports' | 'profit' | 'alerts' | 'settings' | 'users' | 'shifts' | 'audit' | 'void';
-
-const MATRIX: Record<Role, Perm[]> = {
-  admin: ['sell', 'receive', 'returns', 'items.edit', 'items.delete', 'purchases', 'suppliers.edit', 'reports', 'profit', 'alerts', 'settings', 'users', 'shifts', 'audit', 'void'],
-  pharmacist: ['sell', 'receive', 'returns', 'items.edit', 'purchases', 'suppliers.edit', 'reports', 'profit', 'alerts', 'shifts', 'audit', 'void'],
-  cashier: ['sell', 'returns', 'alerts', 'shifts'],
-  viewer: [],
-};
+export type { Perm } from './permissions';
 
 @Injectable({ providedIn: 'root' })
 export class Auth {
@@ -96,12 +89,12 @@ export class Auth {
       this.db.writable = false;
       throw new Error('حسابك مش متسجل في قائمة المستخدمين — كلم المدير');
     }
-    const d = snap.data() as { username?: string; name?: string; role?: Role; active?: boolean; storeId?: string; trialEndsAt?: string; driveLinked?: boolean };
-    if (d.active === false) {
+    const d = snap.data() as { username?: string; name?: string; role?: Role; active?: boolean; storeId?: string; trialEndsAt?: string; driveLinked?: boolean; perms?: unknown; deleted?: boolean };
+    if (d.active !== true || d.deleted === true) {
       await signOut(fbAuth);
       this.session.set(null);
       this.db.writable = false;
-      throw new Error('الحساب موقوف، كلم المدير');
+      throw new Error(d.deleted ? 'الحساب ده اتحذف، كلم المدير' : 'الحساب موقوف، كلم المدير');
     }
     const storeId = (d.storeId ?? '').trim();
     if (!storeId) {
@@ -110,6 +103,7 @@ export class Auth {
       this.db.writable = false;
       throw new Error('حسابك مش مربوط بصيدلية — كلم مدير النظام');
     }
+    this.db.sessionReceipts.set([]);
     this.db.storeId = storeId;
     const role: Role = d.role ?? 'viewer';
     this.session.set({
@@ -117,13 +111,18 @@ export class Auth {
       username: d.username || (u.email ?? '').split('@')[0],
       name: d.name || d.username || u.email || '',
       role,
+      perms: effectivePermissions(role, d.perms),
       ...(d.trialEndsAt ? { trialEndsAt: d.trialEndsAt } : {}),
       ...(d.driveLinked !== undefined ? { driveLinked: d.driveLinked } : {}),
     });
-    this.db.writable = role !== 'viewer';
-    this.db.canReadPurchases = role === 'admin' || role === 'pharmacist';
+    this.db.writable = this.session()?.perms?.length !== 0;
+    this.db.canReadPurchases = this.can('purchases');
+    this.db.canReadCost = this.can('profit');
     this.db.canReadUsers = role === 'admin';
-    this.db.canReadAudit = role === 'admin' || role === 'pharmacist';
+    this.db.canReadAudit = this.can('audit') && this.can('profit');
+    this.db.canReadInvoices = this.can('reports') || this.can('returns');
+    this.db.canReadShifts = this.can('shifts');
+    this.db.canDispense = this.can('dispensing');
     await this.db.loadAll();
   }
 
@@ -158,18 +157,23 @@ export class Auth {
     }
     try { await signOut(fbAuth); } catch { /* ignore */ }
     this.db.unlisten();
+    this.db.sessionReceipts.set([]);
+    this.db.clearPrivateCosts();
+    this.db.canReadCost = false;
     this.session.set(null);
     this.db.writable = false;
   }
 
   /** الأدمن ينشئ حساب جديد: مستخدم في Firebase Auth (تطبيق ثانوي) + مستند users/{uid} */
-  async createUser(input: { username: string; name: string; role: Role; password: string }): Promise<string | null> {
+  async createUser(input: { username: string; name: string; role: Role; password: string; perms?: Perm[] }): Promise<string | null> {
+    if (!this.can('users')) return 'مفيش صلاحية لإضافة المستخدمين';
+    const perms = effectivePermissions(input.role, input.perms);
     if (isDemoSession()) {
       // في الديمو المستخدم بيتضاف في قائمة المستخدمين المحلية بس
       const uname = input.username.trim().toLowerCase();
       if (!uname) return 'اكتب اسم المستخدم';
       if (this.db.users().some(u => (u.username || '').toLowerCase() === uname)) return 'اسم المستخدم ده محجوز، جرّب غيره';
-      this.db.saveUser({ id: 'u-demo-' + Date.now().toString(36), username: uname, name: input.name.trim() || uname, role: input.role, password: '', active: true });
+      this.db.saveUser({ id: 'u-demo-' + Date.now().toString(36), username: uname, name: input.name.trim() || uname, role: input.role, perms, password: '', active: true });
       return null;
     }
     const email = emailFor(input.username);
@@ -184,6 +188,7 @@ export class Auth {
         username: input.username.trim().toLowerCase(),
         name: input.name.trim(),
         role: input.role,
+        perms,
         active: true,
         // العزل: كل مستخدم لازم يكون مربوط بصيدلية، والقواعد بترفض أي مستخدم من غير storeId
         storeId: this.db.storeId,
@@ -230,9 +235,15 @@ export class Auth {
   }
 
   /** تحديث بيانات مستخدم (الاسم/الدور/التفعيل) — قواعد Firestore بتسمح للأدمن بس */
-  async updateUserDoc(uid: string, patch: { name?: string; role?: Role; active?: boolean }): Promise<string | null> {
+  async updateUserDoc(uid: string, patch: { name?: string; role?: Role; active?: boolean; perms?: Perm[] }): Promise<string | null> {
+    if (!this.can('users')) return 'مفيش صلاحية لتعديل المستخدمين';
+    const target = this.db.users().find(u => u.id === uid);
+    if (!target || target.deleted) return 'المستخدم غير موجود';
+    if (patch.perms !== undefined) patch = { ...patch, perms:effectivePermissions(patch.role ?? target.role, patch.perms) };
+    if (target.role === 'admin' && (patch.active === false || (patch.role !== undefined && patch.role !== 'admin')) &&
+        !this.db.users().some(u => u.id !== uid && u.role === 'admin' && u.active && !u.deleted)) return 'لازم يفضل مدير نشط واحد على الأقل';
     // حماية: محدش يقدر يغيّر حالة التفعيل بتاعت نفسه (وإلا يقفل حسابه ومش يقدر يرجع)
-    if (patch.active !== undefined && uid === this.session()?.id) return 'مينفعش تغيّر حالة حسابك بنفسك';
+    if (uid === this.session()?.id && (patch.active !== undefined || patch.role !== undefined || patch.perms !== undefined)) return 'مينفعش تغيّر حالة حسابك أو صلاحياته بنفسك';
     if (isDemoSession()) {
       const u = this.db.users().find(x => x.id === uid);
       if (!u) return 'المستخدم غير موجود';
@@ -267,9 +278,15 @@ export class Auth {
   }
 
   can(p: Perm): boolean {
-    const r = this.session()?.role;
-    if (!r) return false;
-    return MATRIX[r].includes(p);
+    const user = this.session();
+    return !!user && (user.perms ?? effectivePermissions(user.role, undefined)).includes(p);
+  }
+
+  homePath(): string {
+    if (this.can('reports')) return '/dashboard';
+    if (this.can('sell')) return '/pos';
+    if (this.can('receive')) return '/receive';
+    return '/help';
   }
 
   isReadOnly(): boolean {

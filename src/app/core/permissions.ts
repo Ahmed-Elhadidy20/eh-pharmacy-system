@@ -8,7 +8,7 @@ export type Perm =
 const ROLE_MAXIMUM: Record<Role, readonly Perm[]> = {
   admin: ['sell','receive','returns','items.edit','items.delete','purchases','suppliers.edit','reports','profit','alerts','settings','users','shifts','audit','void','dispensing'],
   pharmacist: ['sell','receive','returns','items.edit','suppliers.edit','reports','profit','alerts','shifts','audit','void','dispensing'],
-  cashier: ['sell','receive'],
+  cashier: ['sell','receive','returns'],
   viewer: [],
 };
 

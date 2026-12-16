@@ -20,7 +20,7 @@ service cloud.firestore {
       let user = me();
       let role = user.get('role', '');
       let perms = user.get('perms', null);
-      let cashier = ['sell', 'receive'];
+      let cashier = ['sell', 'receive', 'returns'];
       let pharmacist = ['sell', 'receive', 'returns', 'items.edit', 'suppliers.edit', 'reports', 'profit', 'alerts', 'shifts', 'audit', 'void', 'dispensing'];
       return signedIn() && user.get('active', false) == true && user.get('deleted', false) == false
         && storeId != '' && user.get('storeId', '') == storeId && (role == 'admin' ||
@@ -130,12 +130,12 @@ service cloud.firestore {
       }
       match /customers/{id} {
         allow read: if inStore(storeId);
-        allow create, update: if canSellIn(storeId);
+        allow create, update: if canOperateIn(storeId);
         allow delete: if isAdminIn(storeId);
       }
       match /customerPayments/{id} {
         allow read: if inStore(storeId);
-        allow create: if canSellIn(storeId);
+        allow create: if canOperateIn(storeId);
         allow update, delete: if isAdminIn(storeId);
       }
       match /shifts/{id} {

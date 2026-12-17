@@ -33,6 +33,10 @@ const IDB_NAME = 'eh-backup-handles';
 const IDB_STORE = 'handles';
 const HANDLE_KEY = 'dir';
 const FILE_PREFIX = 'eh-pharmacy-backup-';
+/** ملف واحد بيتكتب فوق نفسه — النسخة اللحظية */
+const LIVE_FILE = 'eh-pharmacy-live.json';
+const LIVE_KEY = 'live-snapshot';
+const LIVE_DEBOUNCE_MS = 7000;
 
 const DEFAULTS: DeviceBackupSettings = { enabled: false, mode: 'downloads', intervalHours: 24, keep: 14 };
 
@@ -88,6 +92,11 @@ export class DeviceBackup {
   readonly message = signal<string>('');
   /** آخر نسخة اتحفظت فين بالظبط */
   readonly lastWhere = signal<string>(localStorage.getItem('eh-last-device-backup-where') ?? '');
+  /** النسخة اللحظية: بتتحدث لوحدها بعد كل عملية ناجحة */
+  readonly liveEnabled = signal<boolean>(localStorage.getItem('eh-live-backup-on') === '1');
+  readonly liveAt = signal<string>(localStorage.getItem('eh-live-backup-at') ?? '');
+  readonly liveWhere = signal<string>(localStorage.getItem('eh-live-backup-where') ?? '');
+  private liveTimer: number | null = null;
   private timer: number | null = null;
   private fallbackNote = '';
   private payload: (() => string) | null = null;
@@ -285,6 +294,59 @@ export class DeviceBackup {
     localStorage.setItem('eh-last-device-backup-where', where);
     this.state.set('ok');
     this.message.set(`اتحفظت نسخة (${reason}) في ${where}.`);
+  }
+
+  /** تشغيل/إيقاف التحديث اللحظي */
+  setLive(on: boolean): void {
+    this.liveEnabled.set(on);
+    localStorage.setItem('eh-live-backup-on', on ? '1' : '0');
+    if (on) void this.writeLive();
+  }
+
+  /**
+   * بعد كل عملية ناجحة: بنجمّع شوية ثواني (عشان العمليات المتتابعة ما تعملش كتابة لكل واحدة)
+   * وبعدها بنكتب النسخة اللحظية — في ذاكرة المتصفح دايمًا، وفي الفولدر لو مختار.
+   */
+  scheduleLive(): void {
+    if (!this.liveEnabled() || !this.payload) return;
+    if (this.liveTimer !== null) window.clearTimeout(this.liveTimer);
+    this.liveTimer = window.setTimeout(() => { this.liveTimer = null; void this.writeLive(); }, LIVE_DEBOUNCE_MS);
+  }
+
+  async writeLive(): Promise<boolean> {
+    if (!this.payload) return false;
+    const text = this.payload();
+    const at = new Date().toISOString();
+    // 1) نسخة على الجهاز جوه قاعدة المتصفح — متاحة حتى لو الفولدر مش موصول
+    try { await idbPut(LIVE_KEY, { at, bytes: text.length, payload: text }); } catch { /* بنكمل على الفولدر */ }
+    // 2) الفولدر المختار: ملف واحد بيتكتب فوق نفسه
+    let where = 'ذاكرة المتصفح';
+    if (this.settings().mode === 'folder') {
+      const dir = await idbGet<DirHandleWithPerms>(HANDLE_KEY);
+      if (dir) {
+        try {
+          let perm = await dir.queryPermission({ mode: 'readwrite' });
+          if (perm === 'prompt') perm = await dir.requestPermission({ mode: 'readwrite' });
+          if (perm === 'granted') {
+            const fh = await dir.getFileHandle(LIVE_FILE, { create: true });
+            const w = await fh.createWritable();
+            await w.write(new Blob([text], { type: 'application/json' }));
+            await w.close();
+            where = `الفولدر «${dir.name}»`;
+          }
+        } catch { /* الفولدر مش متاح دلوقتي — نسخة المتصفح موجودة */ }
+      }
+    }
+    this.liveAt.set(at);
+    this.liveWhere.set(where);
+    localStorage.setItem('eh-live-backup-at', at);
+    localStorage.setItem('eh-live-backup-where', where);
+    return true;
+  }
+
+  /** آخر نسخة لحظية محفوظة على الجهاز */
+  async liveSnapshot(): Promise<{ at: string; payload: string } | null> {
+    try { return await idbGet<{ at: string; payload: string }>(LIVE_KEY); } catch { return null; }
   }
 
   /** تدوير النسخ القديمة في الفولدر المختار بس (التنزيلات مش بنقدر نمسح منها) */

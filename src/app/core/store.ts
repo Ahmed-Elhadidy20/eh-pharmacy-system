@@ -256,9 +256,14 @@ export class Db {
   readonly validSales = computed(() => this.state().sales.filter(s => !s.voided));
   readonly settings = computed(() => this.state().settings);
 
-  private commit(next: DbState): Promise<boolean> {
+  /** بيتنادى بعد كل حفظ ناجح — بيشغّل النسخة اللحظية على الجهاز */
+  onWrite?: () => void;
+
+  private async commit(next: DbState): Promise<boolean> {
     this.state.set(next);
-    return this.flush(next);
+    const ok = await this.flush(next);
+    if (ok) this.onWrite?.();
+    return ok;
   }
 
   private patch(part: Partial<DbState>): Promise<boolean> {

@@ -234,6 +234,8 @@ export class Shell {
     if (this.db.demo) return;
     // النسخ على جهاز العميل (بيشتغل والنظام مفتوح — المتصفح مش بيسمح بيه والتطبيق مقفول)
     this.deviceBackup.start(() => this.db.snapshotPayload());
+    // النسخة اللحظية: أي عملية ناجحة بتحدّث نسخة الجهاز بعد شوية ثواني
+    this.db.onWrite = () => this.deviceBackup.scheduleLive();
     // نسخة احتياطية يومية تلقائية أول ما المدير يفتح النظام
     if (this.auth.can('settings')) {
       setTimeout(() => {

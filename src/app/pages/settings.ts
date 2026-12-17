@@ -190,6 +190,22 @@ import { FLAGS } from '../core/flags';
             @if (device.lastWhere()) { <span class="muted">— {{ device.lastWhere() }}</span> }
             @if (device.stale()) { <span class="badge warn">عدّى 7 أيام — نزّل نسخة على جهازك</span> }
           </div>
+          <div class="live-box" style="border-top:1px dashed #e2e8f0;padding-top:10px;display:flex;flex-direction:column;gap:6px">
+            <label class="row small" style="gap:8px">
+              <input type="checkbox" style="width:auto" [checked]="device.liveEnabled()" (change)="toggleLive($event)">
+              نسخة لحظية على الجهاز — بتتحدث لوحدها بعد كل عملية ناجحة
+            </label>
+            <div class="tiny">
+              آخر تحديث لحظي:
+              <b>{{ device.liveAt() ? when(device.liveAt()) : 'لسه مفيش' }}</b>
+              @if (device.liveWhere()) { <span class="muted">— {{ device.liveWhere() }}</span> }
+            </div>
+            <div class="row wrap" style="gap:8px">
+              <button class="btn ghost sm" [disabled]="busy() || !device.liveAt()" (click)="restoreLive()">استعادة من نسخة الجهاز</button>
+            </div>
+            <div class="tiny muted">النسخة اللحظية بتتحفظ في ذاكرة المتصفح على الجهاز دايمًا، وفي الفولدر المختار كملف واحد بيتكتب فوق نفسه.</div>
+          </div>
+
           @if (device.folderName()) {
             <div class="tiny muted">الفولدر المختار: <b>{{ device.folderName() }}</b></div>
           }
@@ -563,6 +579,32 @@ export class SettingsPage {
     const ok = await this.device.pickFolder();
     if (ok) this.toast.show('اتحفظ الفولدر — النسخ هتتكتب فيه تلقائي', 'ok');
     else if (this.device.message()) this.toast.show(this.device.message(), 'err');
+  }
+
+  toggleLive(e: Event): void {
+    this.device.setLive((e.target as HTMLInputElement).checked);
+  }
+
+  async restoreLive(): Promise<void> {
+    if (this.busy()) return;
+    const snap = await this.device.liveSnapshot();
+    if (!snap) { this.toast.show('مفيش نسخة لحظية محفوظة على الجهاز', 'err'); return; }
+    const u = this.auth.user();
+    if (!u) return;
+    let summary = '';
+    try { summary = this.db.snapshotSummary(snap.payload); }
+    catch { this.toast.show('نسخة الجهاز ناقصة أو تالفة — مفيش استعادة', 'err'); return; }
+    const ok = window.confirm(`استعادة نسخة الجهاز (${this.when(snap.at)})؟\n${summary}\n\nهناخد نسخة أمان من الوضع الحالي قبل الاستعادة، وأي سجل جديد مش موجود في النسخة هيوقف العملية.`);
+    if (!ok) return;
+    this.busy.set(true);
+    try {
+      await this.db.restoreFromSnapshot(snap.payload, u.name, u.id);
+      this.toast.show('اترجعت نسخة الجهاز', 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.busy.set(false);
+    }
   }
 
   async deviceNow() {

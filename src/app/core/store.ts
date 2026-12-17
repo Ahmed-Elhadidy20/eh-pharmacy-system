@@ -2165,7 +2165,72 @@ export class Db {
       audit: st.audit,
       settings: st.settings,
       invoiceSeq: st.invoiceSeq,
+      // أرشيف التكلفة لازم يبقى جوه النسخة، وإلا الاستعادة تضيّع التكاليف
+      privateCosts: this.costArchiveRows(),
     });
+  }
+
+  /** أرشيف التكلفة في صورة مستندات privateCosts — نفس شكل اللي على السيرفر */
+  private costArchiveRows(): Array<{ id: string; data: Record<string, unknown> }> {
+    if (!this.separateCosts || !this.canReadCost) return [];
+    const rows: Array<{ id: string; data: Record<string, unknown> }> = [];
+    for (const [id, buyPrice] of this.itemCosts()) rows.push({ id: `items:${id}`, data: { source: 'items', id, buyPrice } });
+    for (const [id, buyPrice] of this.batchCosts()) rows.push({ id: `batches:${id}`, data: { source: 'batches', id, buyPrice } });
+    for (const [id, cost] of this.oldInvoiceCosts()) rows.push({ id: `invoices:${id}`, data: { source: 'invoices', id, unitCosts: cost.unitCosts } });
+    return rows;
+  }
+
+  /** ملخص نسخة الجهاز قبل الاستعادة — بيرمي خطأ لو النسخة ناقصة */
+  snapshotSummary(payload: string): string {
+    const p = JSON.parse(payload) as Partial<DbState>;
+    const count = (key: keyof DbState) => Array.isArray(p[key] as unknown) ? (p[key] as unknown[]).length : -1;
+    const parts: Array<[string, number]> = [
+      ['فاتورة', count('sales')], ['مرتجع', count('returns')], ['صنف', count('items')],
+      ['تشغيلة', count('batches')], ['وردية', count('shifts')],
+    ];
+    if (parts.some(([, n]) => n < 0)) throw new Error('نسخة الجهاز ناقصة أو تالفة.');
+    return parts.map(([label, n]) => `${n} ${label}`).join(' — ');
+  }
+
+  /**
+   * استعادة من نسخة الجهاز: بتراجع كل حاجة، وبتاخد نسخة أمان من الحالة الحالية الأول،
+   * وبترفض لو فيه سجلات جديدة مش موجودة في النسخة (عشان مايتمسحش شغل أحدث).
+   */
+  async restoreFromSnapshot(payload: string, userName: string, userId: string): Promise<void> {
+    if (!this.separateCosts) throw new Error('الاستعادة من نسخة الجهاز متاحة على النسخة المتصلة بالسيرفر بس.');
+    const p = JSON.parse(payload) as Partial<DbState> & { privateCosts?: Array<{ id: string; data: Record<string, unknown> }> };
+    this.snapshotSummary(payload);
+    if (!Number.isSafeInteger(p.invoiceSeq) || (p.invoiceSeq as number) < 1) throw new Error('نسخة الجهاز ناقصة رقم الفواتير.');
+    const strip = (rows: Array<Record<string, unknown>> | undefined) => (rows ?? []).map(row => {
+      const { id, buyPrice, ...data } = row as { id: string; buyPrice?: number } & Record<string, unknown>;
+      return { id, data };
+    });
+    const collections: Record<string, Array<{ id: string; data: Record<string, unknown> }>> = {
+      items: strip(p.items as unknown as Array<Record<string, unknown>>),
+      batches: strip(p.batches as unknown as Array<Record<string, unknown>>),
+      invoices: strip(p.sales as unknown as Array<Record<string, unknown>>),
+      returns: strip(p.returns as unknown as Array<Record<string, unknown>>),
+      purchases: strip(p.purchases as unknown as Array<Record<string, unknown>>),
+      suppliers: strip(p.suppliers as unknown as Array<Record<string, unknown>>),
+      supplierPayments: strip(p.supplierPayments as unknown as Array<Record<string, unknown>>),
+      supplierReturns: strip(p.supplierReturns as unknown as Array<Record<string, unknown>>),
+      customers: strip(p.customers as unknown as Array<Record<string, unknown>>),
+      customerPayments: strip(p.customerPayments as unknown as Array<Record<string, unknown>>),
+      shifts: strip(p.shifts as unknown as Array<Record<string, unknown>>),
+      stocktakes: strip(p.stocktakes as unknown as Array<Record<string, unknown>>),
+      privateCosts: p.privateCosts ?? [],
+      audit: strip(p.audit as unknown as Array<Record<string, unknown>>),
+    };
+    const settingsDoc = { settings: p.settings, invoiceSeq: p.invoiceSeq, version: p.version, seededAt: p.seededAt };
+    const target = parseFirestoreBackup(JSON.stringify({ schema: 'eh-firestore-private-v2', storeId: this.storeId, settings: settingsDoc, collections }), this.storeId);
+    const backups = new FirestoreBackupStore(fbDb, this.storeId);
+    const current = await backups.read();
+    backups.preview(target, current);
+    const rollback = await backups.save(current, userName, userId, 'نسخة ما قبل الاستعادة من الجهاز');
+    const entry = this.makeAudit('backup.restore', 'backup', 'نسخة الجهاز',
+      'استعادة من نسخة الجهاز — نسخة الرجوع: ' + rollback.id, userName, userId);
+    await backups.apply(target, current, entry);
+    await this.loadAll();
   }
 
   async createBackup(userName: string, userId: string, reason = 'نسخة يومية تلقائية'): Promise<BackupMeta> {

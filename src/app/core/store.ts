@@ -199,7 +199,10 @@ export class Db {
     return records.map(row => {
       const { buyPrice, ...data } = row;
       const cost = prices.get(row.id);
-      return { ...data, ...(cost === undefined ? {} : { buyPrice:cost }) } as T;
+      // لو مفيش صف في الأرشيف، بنحتفظ بالتكلفة اللي على المستند نفسه لحد ما تتأرشف — بدل ما تختفي من الذاكرة
+      if (cost !== undefined) return { ...data, buyPrice: cost } as T;
+      if (this.canReadCost && typeof buyPrice === 'number') return { ...data, buyPrice } as T;
+      return { ...data } as T;
     });
   }
   canReadUsers = false;
@@ -2236,11 +2239,19 @@ export class Db {
   /** أرشيف التكلفة في صورة مستندات privateCosts — نفس شكل اللي على السيرفر */
   private costArchiveRows(): Array<{ id: string; data: Record<string, unknown> }> {
     if (!this.separateCosts || !this.canReadCost) return [];
-    const rows: Array<{ id: string; data: Record<string, unknown> }> = [];
-    for (const [id, buyPrice] of this.itemCosts()) rows.push({ id: `items:${id}`, data: { source: 'items', id, buyPrice } });
-    for (const [id, buyPrice] of this.batchCosts()) rows.push({ id: `batches:${id}`, data: { source: 'batches', id, buyPrice } });
-    for (const [id, cost] of this.oldInvoiceCosts()) rows.push({ id: `invoices:${id}`, data: { source: 'invoices', id, unitCosts: cost.unitCosts } });
-    return rows;
+    const rows = new Map<string, { id: string; data: Record<string, unknown> }>();
+    const st = this.state();
+    // التكلفة اللي لسه على المستند نفسه (قبل الأرشفة) بتتحسب كمان، وإلا النسخة تطلع ناقصة
+    for (const item of st.items as Array<{ id: string; buyPrice?: number }>) {
+      if (typeof item.buyPrice === 'number') rows.set(`items:${item.id}`, { id: `items:${item.id}`, data: { source: 'items', id: item.id, buyPrice: item.buyPrice } });
+    }
+    for (const batch of st.batches as Array<{ id: string; buyPrice?: number }>) {
+      if (typeof batch.buyPrice === 'number') rows.set(`batches:${batch.id}`, { id: `batches:${batch.id}`, data: { source: 'batches', id: batch.id, buyPrice: batch.buyPrice } });
+    }
+    for (const [id, buyPrice] of this.itemCosts()) rows.set(`items:${id}`, { id: `items:${id}`, data: { source: 'items', id, buyPrice } });
+    for (const [id, buyPrice] of this.batchCosts()) rows.set(`batches:${id}`, { id: `batches:${id}`, data: { source: 'batches', id, buyPrice } });
+    for (const [id, cost] of this.oldInvoiceCosts()) rows.set(`invoices:${id}`, { id: `invoices:${id}`, data: { source: 'invoices', id, unitCosts: cost.unitCosts } });
+    return [...rows.values()];
   }
 
   /** ملخص نسخة الجهاز قبل الاستعادة — بيرمي خطأ لو النسخة ناقصة */

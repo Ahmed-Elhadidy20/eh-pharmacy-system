@@ -201,6 +201,7 @@ import { FLAGS } from '../core/flags';
               @if (device.liveWhere()) { <span class="muted">— {{ device.liveWhere() }}</span> }
             </div>
             <div class="row wrap" style="gap:8px">
+              <button class="btn ghost sm" (click)="refreshLive()">حدّث النسخة اللحظية الآن</button>
               <button class="btn ghost sm" [disabled]="busy() || !device.liveAt()" (click)="restoreLive()">استعادة من نسخة الجهاز</button>
             </div>
             <div class="tiny muted">النسخة اللحظية بتتحفظ في ذاكرة المتصفح على الجهاز دايمًا، وفي الفولدر المختار كملف واحد بيتكتب فوق نفسه.</div>
@@ -579,6 +580,11 @@ export class SettingsPage {
     const ok = await this.device.pickFolder();
     if (ok) this.toast.show('اتحفظ الفولدر — النسخ هتتكتب فيه تلقائي', 'ok');
     else if (this.device.message()) this.toast.show(this.device.message(), 'err');
+  }
+
+  async refreshLive(): Promise<void> {
+    const ok = await this.device.writeLive();
+    this.toast.show(ok ? 'اتحدثت النسخة اللحظية على الجهاز' : 'مش قادر أكتب النسخة اللحظية دلوقتي', ok ? 'ok' : 'err');
   }
 
   toggleLive(e: Event): void {

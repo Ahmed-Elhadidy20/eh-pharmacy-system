@@ -169,8 +169,9 @@ export class FirestoreBackupStore {
       if (name === 'audit') continue; // Carried for backup, never rewound or erased.
       const atTarget=new Map(target.collections[name].map(r=>[r.id,r.data]));
       const now=new Map(current.collections[name].map(r=>[r.id,r.data]));
-      if(Array.from(now.keys()).some(id=>!atTarget.has(id))) {
-        throw new Error('فيه سجلات جديدة مش موجودة في النسخة. الاستعادة المباشرة مش هتمسحها؛ محتاجة مراجعة منفصلة.');
+      const newer=Array.from(now.keys()).filter(id=>!atTarget.has(id));
+      if(newer.length) {
+        throw new Error(`فيه ${newer.length} سجل جديد في «${name}» مش موجود في النسخة. الاستعادة المباشرة مش هتمسحها؛ محتاجة مراجعة منفصلة.`);
       }
       for(const [id,data] of atTarget) if(!now.has(id) || canonical(data)!==canonical(now.get(id))) changed++;
     }

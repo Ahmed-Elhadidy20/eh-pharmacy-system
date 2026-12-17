@@ -25,6 +25,63 @@ function privateCostIsValid({id,data}: Row): boolean {
   return data['source'] === 'invoices' && safeId(data['id']) && id === `invoices:${data['id']}` &&
     Array.isArray(data['unitCosts']) && data['unitCosts'].every(x => x === null || cost(x));
 }
+const LEGACY_COST_FIELDS = ['buyPrice','cost','unitCost','purchasePrice'];
+
+/** بيطلّع حقول التكلفة القديمة من مستند ويحتفظ بقيمتها */
+function takeCost(data:RecordData):{ clean:RecordData; found:Record<string, number> } {
+  const clean:RecordData = { ...data };
+  const found:Record<string, number> = {};
+  for (const key of LEGACY_COST_FIELDS) {
+    const value = clean[key];
+    if (typeof value === 'number' && Number.isFinite(value)) { found[key] = value; delete clean[key]; }
+  }
+  return { clean, found };
+}
+
+/**
+ * المستندات الحيّة لسه شايلة حقول التكلفة القديمة (buyPrice وغيره). بدل ما نرفض النسخة،
+ * بننقل القيم لأرشيف التكلفة (privateCosts) ونشيلها من المستند المشترك — فمفيش قيمة بتضيع.
+ */
+export function separateLegacyCosts(collections:Record<string, Row[]>):void {
+  const archive = collections['privateCosts'] as Row[];
+  const byId = new Map(archive.map(row => [row.id, row]));
+  const archiveOne = (source:'items'|'batches', row:Row) => {
+    const { clean, found } = takeCost(row.data);
+    row.data = clean;
+    if (typeof found['buyPrice'] !== 'number') return;
+    const id = `${source}:${row.id}`;
+    if (!byId.has(id)) {
+      const created:Row = { id, data:{ source, id:row.id, buyPrice:found['buyPrice'] } };
+      archive.push(created); byId.set(id, created);
+    }
+  };
+  for (const row of collections['items'] as Row[]) archiveOne('items', row);
+  for (const row of collections['batches'] as Row[]) archiveOne('batches', row);
+  for (const row of collections['invoices'] as Row[]) {
+    const lines = row.data['lines'];
+    if (!Array.isArray(lines)) continue;
+    const id = `invoices:${row.id}`;
+    const existing = byId.get(id);
+    if (existing && Array.isArray(existing.data['unitCosts'])) {
+      row.data['lines'] = lines.map(line => record(line) ? takeCost(line).clean : line);
+      continue;
+    }
+    const unitCosts:Array<number|null> = [];
+    row.data['lines'] = lines.map(line => {
+      if (!record(line)) { unitCosts.push(null); return line; }
+      const { clean, found } = takeCost(line);
+      const unit = found['unitCost'] ?? found['cost'] ?? found['buyPrice'];
+      unitCosts.push(typeof unit === 'number' ? unit : null);
+      return clean;
+    });
+    if (unitCosts.some(value => value !== null)) {
+      const data = { source:'invoices', id:row.id, unitCosts };
+      if (existing) existing.data = data;
+      else { const created:Row = { id, data }; archive.push(created); byId.set(id, created); }
+    }
+  }
+}
+
 export function parseFirestoreBackup(raw:string, storeId:string):FirestoreBackup {
   let p:unknown;
   try { p=JSON.parse(raw); } catch { throw new Error('النسخة الاحتياطية غير صالحة. الأصل محفوظ زي ما هو.'); }
@@ -70,6 +127,8 @@ export class FirestoreBackupStore {
       ...FIRESTORE_BACKUP_COLLECTIONS.map(name=>getDocsFromServer(collection(store,name)))]);
     if (!settings.exists()) throw new Error('إعدادات الصيدلية مش موجودة على السيرفر.');
     const collections=Object.fromEntries(snaps.map((snap,index)=>[FIRESTORE_BACKUP_COLLECTIONS[index],snap.docs.map(x=>({id:x.id,data:x.data()}))]));
+    // المستندات المشتركة لسه فيها تكلفة قديمة؟ بننقلها للأرشيف قبل التحقق — النسخة تتحفظ كاملة مش تترفض
+    separateLegacyCosts(collections as Record<string, Row[]>);
     return parseFirestoreBackup(JSON.stringify({schema:'eh-firestore-private-v2',storeId:this.storeId,settings:settings.data(),collections}),this.storeId);
   }
   async readPayload(id:string):Promise<string> {

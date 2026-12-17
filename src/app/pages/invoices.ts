@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
 import { Sale , DraftClaim } from '../core/models';
-import { downloadCsv, fmtDate, fmtDateTime, money, moneyShort, paymentLabel, uid } from '../core/util';
+import { downloadCsv, fmtDate, fmtDateTime, money, moneyShort, paymentLabel, round2, uid } from '../core/util';
 import { Icon } from '../shared/icon';
 import { Picker } from '../shared/picker';
 import { ReceiptView } from '../shared/receipt';
@@ -332,20 +332,38 @@ interface RetGroup {
 
     @if (walkIn(); as w) {
       <div class="overlay" (click)="closeWalkIn()">
-        <div class="modal" (click)="$event.stopPropagation()" style="max-width:560px">
+        <div class="modal" (click)="$event.stopPropagation()" style="max-width:620px">
           <div class="row between">
             <h3>مرتجع بدون فاتورة</h3>
             <button class="icon-btn" (click)="closeWalkIn()"><app-icon name="close" [size]="16" /></button>
           </div>
-          @if (!w.itemId) {
+
+          @for (line of w.lines; track line.itemId; let i = $index) {
+            <div class="ret-line">
+              <div style="flex:1">
+                <b>{{ lineName(line.itemId) }}</b>
+                <div class="tiny muted">المتاح {{ db.stockOf(line.itemId) }} — {{ money(line.refund) }}</div>
+              </div>
+              <input class="num ret-qty" type="number" min="1" [ngModel]="line.qty" (ngModelChange)="setLineQty(i, $event)">
+              <select style="max-width:210px" [ngModel]="line.batchId" (ngModelChange)="setLineBatch(i, $event)">
+                <option value="">مش متأكد → منطقة المراجعة</option>
+                @for (bt of batchesOf(line.itemId); track bt.id) {
+                  <option [value]="bt.id">{{ bt.batchNo }} — {{ bt.expiry }} — {{ bt.qty }}</option>
+                }
+              </select>
+              <button class="icon-btn" (click)="removeLine(i)"><app-icon name="close" [size]="14" /></button>
+            </div>
+          }
+
+          @if (wPicking()) {
             <label>اسم الصنف أو الباركود</label>
             <div class="search-wrap">
               <app-icon name="search" [size]="16" />
               <input [ngModel]="wQuery()" (ngModelChange)="setWQuery($event)" placeholder="اكتب اسم الصنف أو امسح الباركود">
             </div>
-            <div class="stack" style="gap:6px;margin-top:10px">
+            <div class="stack" style="gap:6px;margin-top:10px;max-height:240px;overflow:auto">
               @for (hit of wResults(); track hit.id) {
-                <button class="btn ghost" style="justify-content:space-between" (click)="pickWalkIn(hit.id)">
+                <button class="btn ghost" style="justify-content:space-between" (click)="addLine(hit.id)">
                   <span>{{ hit.tradeName }}</span>
                   <span class="tiny muted">متاح {{ db.stockOf(hit.id) }} — {{ money(hit.sellPrice) }}</span>
                 </button>
@@ -354,25 +372,18 @@ interface RetGroup {
               }
             </div>
           } @else {
-            <p class="small"><b>{{ walkInItem()?.tradeName }}</b> — المتاح {{ db.stockOf(w.itemId) }}</p>
-            <label>التشغيلة اللي هترجع عليها</label>
-            <select [ngModel]="wBatch()" (ngModelChange)="setWBatch($event)">
-              <option value="">مش متأكد → منطقة المراجعة</option>
-              @for (b of walkInBatches(); track b.id) {
-                <option [value]="b.id">{{ b.batchNo }} — انتهاء {{ b.expiry }} — متاح {{ b.qty }}</option>
-              }
-            </select>
-            @if (!wBatch()) {
-              <p class="tiny warn-text">من غير تشغيلة مؤكدة: الكمية تروح منطقة المراجعة، المخزون ما بيتغيرش، والفلوس ما بتتدفعش.</p>
-            }
-            <div class="row" style="gap:10px">
-              <div style="flex:1"><label>الكمية</label><input type="number" min="1" [ngModel]="w.qty" (ngModelChange)="setWQty($event)"></div>
-              <div style="flex:1"><label>مبلغ الاسترداد</label><input type="number" min="0" [ngModel]="w.refund" (ngModelChange)="setWRefund($event)"></div>
-            </div>
+            <button class="btn ghost sm" (click)="startPicking()"><app-icon name="plus" [size]="14" /> أضف صنف تاني</button>
+          }
+
+          @if (w.lines.length) {
             <label>سبب المرتجع</label>
             <input [ngModel]="w.reason" (ngModelChange)="setWReason($event)" placeholder="مثال: العميل رجع الشاش">
+            <div class="tiny muted" style="margin-top:6px">
+              كاش خارج: <b class="num">{{ money(walkInCash()) }}</b>
+              @if (walkInHolding() > 0) { — محتاج مراجعة: <b class="num">{{ money(walkInHolding()) }}</b> (مش بيتدفع) }
+            </div>
             <div class="row" style="gap:8px;margin-top:12px">
-              <button class="btn" [disabled]="wSaving() || !w.reason.trim() || !(w.qty > 0)" (click)="confirmWalkIn()">{{ wSaving() ? 'بيتسجل…' : 'تأكيد المرتجع' }}</button>
+              <button class="btn" [disabled]="wSaving() || !w.reason.trim()" (click)="confirmWalkIn()">{{ wSaving() ? 'بيتسجل…' : 'تأكيد المرتجع' }}</button>
               <button class="btn ghost" (click)="closeWalkIn()">إلغاء</button>
             </div>
           }
@@ -696,48 +707,63 @@ export class InvoicesPage {
     }
   }
 
-  walkIn = signal<{ requestId: string; itemId: string; qty: number; refund: number | null; reason: string } | null>(null);
+  walkIn = signal<{ requestId: string; lines: Array<{ itemId: string; qty: number; refund: number; batchId: string }>; reason: string } | null>(null);
   wQuery = signal('');
-  wBatch = signal('');
+  wPicking = signal(true);
   wSaving = signal(false);
-  walkInItem = computed(() => { const w = this.walkIn(); return w ? this.db.item(w.itemId) : undefined; });
-  walkInBatches = computed(() => { const w = this.walkIn(); return w ? this.db.batchesOf(w.itemId) : []; });
   wResults = computed(() => {
     const q = this.wQuery().trim().toLowerCase();
     if (!q) return [];
     return this.db.items().filter(i => i.active && (((i.tradeName || '').toLowerCase().includes(q)) || (i.barcode || '').includes(q))).slice(0, 8);
   });
+  walkInCash = computed(() => round2((this.walkIn()?.lines ?? []).filter(l => !!l.batchId).reduce((a, l) => a + l.refund, 0)));
+  walkInHolding = computed(() => round2((this.walkIn()?.lines ?? []).filter(l => !l.batchId).reduce((a, l) => a + l.refund, 0)));
+  lineName(itemId: string) { return this.db.item(itemId)?.tradeName ?? 'الصنف'; }
+  batchesOf(itemId: string) { return this.db.batchesOf(itemId).filter(b => b.qty > 0); }
   openWalkIn() {
-    this.wQuery.set(''); this.wBatch.set('');
-    this.walkIn.set({ requestId: uid('retreq-'), itemId: '', qty: 1, refund: null, reason: '' });
+    this.wQuery.set(''); this.wPicking.set(true);
+    this.walkIn.set({ requestId: uid('retreq-'), lines: [], reason: '' });
   }
   closeWalkIn() { if (this.wSaving()) return; this.walkIn.set(null); }
   setWQuery(v: string) { this.wQuery.set(v); }
-  setWBatch(v: string) { this.wBatch.set(v); }
-  pickWalkIn(itemId: string) {
+  startPicking() { this.wQuery.set(''); this.wPicking.set(true); }
+  addLine(itemId: string) {
     const w = this.walkIn(); if (!w) return;
+    if (w.lines.some(l => l.itemId === itemId)) { this.toast.show('الصنف ده مضاف بالفعل', 'err'); return; }
     const it = this.db.item(itemId);
-    const auto = it ? Math.round(it.sellPrice * 100) / 100 : 0;
-    this.walkIn.set({ ...w, itemId, qty: 1, refund: auto });
-    this.wBatch.set(this.db.batchesOf(itemId).find(b => b.qty > 0)?.id ?? '');
+    const price = it ? it.sellPrice : 0;
+    const batchId = this.batchesOf(itemId)[0]?.id ?? '';
+    this.walkIn.set({ ...w, lines: [...w.lines, { itemId, qty: 1, refund: round2(price), batchId }] });
+    this.wQuery.set(''); this.wPicking.set(false);
   }
-  setWQty(v: number) {
+  setLineQty(index: number, value: number) {
     const w = this.walkIn(); if (!w) return;
-    const qty = Math.max(0, Math.floor(Number(v) || 0));
-    const it = this.walkInItem();
-    const auto = it ? Math.round(it.sellPrice * qty * 100) / 100 : 0;
-    this.walkIn.set({ ...w, qty, refund: auto });
+    const qty = Math.max(0, Math.floor(Number(value) || 0));
+    const it = this.db.item(w.lines[index].itemId);
+    const unit = it ? it.sellPrice : 0;
+    const lines = w.lines.map((l, i) => i === index ? { ...l, qty, refund: round2(unit * qty) } : l);
+    this.walkIn.set({ ...w, lines });
   }
-  setWRefund(v: number) { const w = this.walkIn(); if (!w) return; this.walkIn.set({ ...w, refund: Math.max(0, Number(v) || 0) }); }
+  setLineBatch(index: number, batchId: string) {
+    const w = this.walkIn(); if (!w) return;
+    const lines = w.lines.map((l, i) => i === index ? { ...l, batchId } : l);
+    this.walkIn.set({ ...w, lines });
+  }
+  removeLine(index: number) {
+    const w = this.walkIn(); if (!w) return;
+    const lines = w.lines.filter((_, i) => i !== index);
+    this.walkIn.set({ ...w, lines });
+    if (!lines.length) this.wPicking.set(true);
+  }
   setWReason(v: string) { const w = this.walkIn(); if (!w) return; this.walkIn.set({ ...w, reason: v }); }
   async confirmWalkIn() {
     const w = this.walkIn(); const u = this.auth.user();
-    if (!w || !u || !w.itemId || this.wSaving()) return;
+    if (!w || !u || !w.lines.length || this.wSaving()) return;
     this.wSaving.set(true);
     try {
       const doc = await this.db.returnWithoutInvoice({
         requestId: w.requestId,
-        lines: [{ itemId: w.itemId, qty: w.qty, batchId: this.wBatch() || undefined, refund: w.refund ?? undefined }],
+        lines: w.lines.map(l => ({ itemId: l.itemId, qty: l.qty, batchId: l.batchId || undefined, refund: l.refund })),
         reason: w.reason,
         userName: u.name,
         userId: u.id,

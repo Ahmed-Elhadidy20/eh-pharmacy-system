@@ -1971,6 +1971,56 @@ export class Db {
     return doc;
   }
 
+  /**
+   * مراجعة سطر محجوز: المدير يقرر يدخّله المخزون على تشغيلة مؤكدة، أو إنه ما يدخلش.
+   * القرار بيتسجل في السجل بمبلغه، والمخزون ما بيتغيرش غير بقرار صريح بتشغيلة صلاحيتها صحيحة.
+   */
+  async resolveHolding(
+    returnId: string, lineIndex: number,
+    decision: { action: 'stock'; batchId: string } | { action: 'reject' },
+    userName: string, userId: string,
+  ): Promise<ReturnDoc> {
+    const st = this.state();
+    if (!this.writable || !userId) throw new Error('الحساب ده مش مسموح له يراجع المرتجعات');
+    const ret = st.returns.find(r => r.id === returnId);
+    if (!ret) throw new Error('المرتجع غير موجود');
+    const line = ret.lines[lineIndex];
+    if (!line) throw new Error('السطر غير موجود');
+    if (!line.holding) throw new Error('السطر ده مش محجوز — اتقرر فيه قبل كده');
+
+    const batches = st.batches.map(b => ({ ...b }));
+    let aud: AuditEntry;
+    if (decision.action === 'stock') {
+      const batch = batches.find(b => b.id === decision.batchId && b.itemId === line.itemId);
+      if (!batch) throw new Error('اختار تشغيلة صحيحة للصنف ده');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test((batch.expiry || '').trim())) throw new Error('التشغيلة دي صلاحيتها مش مؤكدة — ما ينفعش تدخل المخزون');
+      const perBox = Math.max(1, this.item(line.itemId)?.unitsPerBox ?? 1);
+      const stockQty = round2(line.qty * perBox);
+      batch.qty = round2(batch.qty + stockQty);
+      aud = this.makeAudit('return.holding.stock', 'stock', line.name,
+        `مراجعة مرتجع: ${line.qty} × ${line.name} دخلت المخزون على تشغيلة ${batch.batchNo} — ${ret.reason}`,
+        userName, userId, line.total ?? 0);
+    } else {
+      aud = this.makeAudit('return.holding.reject', 'stock', line.name,
+        `مراجعة مرتجع: ${line.qty} × ${line.name} ما دخلتش المخزون — ${ret.reason}`,
+        userName, userId, 0);
+    }
+
+    const lines = ret.lines.map((l, i) => i === lineIndex
+      ? { ...l, holding: false, ...(decision.action === 'reject' ? { rejected: true } : { batchId: decision.batchId }) }
+      : l);
+    const holdingTotal = round2(lines.filter(l => l.holding).reduce((a, l) => a + (l.total ?? 0), 0));
+    const updated: ReturnDoc = { ...ret, lines, holdingTotal };
+    const saved = await this.commit({
+      ...st,
+      batches,
+      returns: st.returns.map(r => r.id === returnId ? updated : r),
+      audit: [aud, ...st.audit],
+    });
+    if (!saved) throw new Error('قرار المراجعة ما اتسجلش على السيرفر — مفيش حاجة اتغيرت.');
+    return updated;
+  }
+
   // ---------- المشتريات ----------
   addPurchase(input: { supplierId: string; invoiceNo: string; lines: PurchaseLine[]; userName: string }): Purchase {
     const st = this.state();

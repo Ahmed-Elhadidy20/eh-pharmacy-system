@@ -11,6 +11,17 @@ import { ReceiptView } from '../shared/receipt';
 import { A4Dialog, invoiceA4Html } from '../shared/a4';
 import { Toast } from '../core/toast';
 
+interface HeldLine {
+  returnId: string;
+  index: number;
+  itemId: string;
+  name: string;
+  qty: number;
+  value: number;
+  reason: string;
+  batchId: string;
+}
+
 interface RetGroup {
   itemId: string;
   name: string;
@@ -132,6 +143,32 @@ interface RetGroup {
           }
         </div>
       } @else {
+        @if (heldLines().length) {
+          <div class="card">
+            <div class="card-head">
+              <h3>منطقة المراجعة — {{ heldLines().length }} سطر محتاج قرار</h3>
+              <span class="badge warn">مش في المخزون</span>
+            </div>
+            <div class="card-body stack" style="gap:8px">
+              @for (h of heldLines(); track h.returnId + '-' + h.index) {
+                <div class="ret-line">
+                  <div style="flex:1">
+                    <b>{{ h.name }}</b>
+                    <div class="tiny muted">{{ h.qty }} × {{ money(h.value) }} — {{ h.reason }}</div>
+                  </div>
+                  <select style="max-width:220px" [ngModel]="h.batchId" (ngModelChange)="setHeldBatch(h.returnId, h.index, $event)">
+                    <option value="">اختار تشغيلة…</option>
+                    @for (bt of batchesOf(h.itemId); track bt.id) {
+                      <option [value]="bt.id">{{ bt.batchNo }} — {{ bt.expiry }}</option>
+                    }
+                  </select>
+                  <button class="btn sm" [disabled]="!h.batchId || holdingBusy()" (click)="acceptHolding(h)">دخّلها المخزون</button>
+                  <button class="btn ghost sm" [disabled]="holdingBusy()" (click)="rejectHolding(h)">ما تدخلش</button>
+                </div>
+              }
+            </div>
+          </div>
+        }
         <div class="card">
           <div class="card-head" style="display:grid;gap:10px">
             <div class="row wrap" style="gap:10px;align-items:flex-end">
@@ -704,6 +741,48 @@ export class InvoicesPage {
       this.switchTab('returns');
     } catch (e) {
       this.toast.show((e as Error).message, 'err');
+    }
+  }
+
+  heldChoices = signal<Record<string, string>>({});
+  holdingBusy = signal(false);
+  heldLines = computed(() => {
+    const out: HeldLine[] = [];
+    for (const r of this.db.returns()) {
+      r.lines.forEach((l, i) => {
+        if (!l.holding) return;
+        out.push({ returnId: r.id, index: i, itemId: l.itemId, name: l.name, qty: l.qty, value: l.total ?? 0, reason: r.reason, batchId: this.heldChoices()[`${r.id}:${i}`] ?? '' });
+      });
+    }
+    return out;
+  });
+  setHeldBatch(returnId: string, index: number, batchId: string) {
+    this.heldChoices.update(map => ({ ...map, [`${returnId}:${index}`]: batchId }));
+  }
+  async acceptHolding(h: HeldLine) {
+    const u = this.auth.user();
+    if (!u || !h.batchId || this.holdingBusy()) return;
+    this.holdingBusy.set(true);
+    try {
+      await this.db.resolveHolding(h.returnId, h.index, { action: 'stock', batchId: h.batchId }, u.name, u.id);
+      this.toast.show('السطر دخل المخزون على التشغيلة المختارة', 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.holdingBusy.set(false);
+    }
+  }
+  async rejectHolding(h: HeldLine) {
+    const u = this.auth.user();
+    if (!u || this.holdingBusy()) return;
+    this.holdingBusy.set(true);
+    try {
+      await this.db.resolveHolding(h.returnId, h.index, { action: 'reject' }, u.name, u.id);
+      this.toast.show('اتسجل إن السطر ما دخلش المخزون', 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.holdingBusy.set(false);
     }
   }
 

@@ -139,6 +139,8 @@ export interface ReturnLine {
   total?: number;
   /** الكمية دي في منطقة المراجعة: تشغيلة أو صلاحية غير مؤكدة، ما دخلتش المخزون القابل للبيع */
   holding?: boolean;
+  /** المدير قرر إنها ما تدخلش المخزون */
+  rejected?: boolean;
 }
 
 export interface ReturnDoc {

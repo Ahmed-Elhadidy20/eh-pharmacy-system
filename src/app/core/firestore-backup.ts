@@ -114,9 +114,41 @@ export function parseFirestoreBackup(raw:string, storeId:string):FirestoreBackup
   return backup;
 }
 
+/** المستند بشكل "المشترك" اللي بيتقارن بيه: من غير حقول التكلفة القديمة، زي ما بيتقرأ */
+function sharedShape(path:string, data:RecordData):string {
+  const parts = path.split('/');
+  const name = parts[parts.length - 2] ?? '';
+  const id = parts[parts.length - 1] ?? '';
+  if (name === 'items' || name === 'batches') return canonical(takeCost(data).clean);
+  if (name === 'invoices') {
+    const row:Row = { id, data: { ...data } };
+    separateLegacyCosts({ invoices: [row], items: [], batches: [], privateCosts: [] });
+    return canonical(row.data);
+  }
+  return canonical(data);
+}
+
 function restorableState(backup:FirestoreBackup):string {
   const { audit, ...collections } = backup.collections;
-  return canonical({ ...backup, collections });
+  // الترتيب مش مهم — بنقارن نفس المستندات بغض النظر عن ترتيب قراءتها
+  const sorted = Object.fromEntries(Object.entries(collections).map(([name, rows]) =>
+    [name, [...rows].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)]));
+  return canonical({ ...backup, collections: sorted });
+}
+
+/** بيقول إيه اللي اختلف بالظبط — للتشخيص ورسالة واضحة للمستخدم */
+function restorableDiff(a:FirestoreBackup, b:FirestoreBackup):string {
+  if (canonical(a.settings) !== canonical(b.settings)) return 'settings';
+  for (const name of FIRESTORE_BACKUP_COLLECTIONS) {
+    if (name === 'audit') continue;
+    if (canonical(a.collections[name]) === canonical(b.collections[name])) continue;
+    const aIds = new Set(a.collections[name].map(r => r.id));
+    const bIds = new Set(b.collections[name].map(r => r.id));
+    const onlyNow = [...aIds].filter(id => !bIds.has(id)).slice(0, 3);
+    const onlyBefore = [...bIds].filter(id => !aIds.has(id)).slice(0, 3);
+    return `${name} (الآن ${a.collections[name].length} / قبل ${b.collections[name].length}${onlyNow.length ? ', جديد: ' + onlyNow.join(',') : ''}${onlyBefore.length ? ', اختفى: ' + onlyBefore.join(',') : ''})`;
+  }
+  return 'ترتيب المستندات';
 }
 
 export class FirestoreBackupStore {
@@ -183,7 +215,10 @@ export class FirestoreBackupStore {
   async apply(target:FirestoreBackup,before:FirestoreBackup,audit:AuditEntry):Promise<void> {
     this.preview(target,before);
     const store=doc(this.db,'stores',this.storeId);
-    if (restorableState(await this.read())!==restorableState(before)) throw new Error('بيانات الصيدلية اتغيرت بعد المراجعة. ابدأ الاستعادة من جديد.');
+    const nowState = await this.read();
+    if (restorableState(nowState)!==restorableState(before)) {
+      throw new Error('بيانات الصيدلية اتغيرت بعد المراجعة (' + restorableDiff(nowState, before) + '). ابدأ الاستعادة من جديد.');
+    }
     const changes: Array<{ref: ReturnType<typeof doc>; data:RecordData; prior:RecordData|undefined}> = [];
     for(const name of FIRESTORE_BACKUP_COLLECTIONS) {
       if (name === 'audit') continue;
@@ -196,8 +231,10 @@ export class FirestoreBackupStore {
     if(canonical(target.settings)!==canonical(before.settings)) changes.push({ref:doc(store,'settings','main'),data:target.settings,prior:before.settings});
     await runTransaction(this.db, async tx=>{
       const reads = await Promise.all(changes.map(c=>tx.get(c.ref)));
-      if (reads.some((snapshot,i)=>canonical(snapshot.data())!==canonical(changes[i].prior))) {
-        throw new Error('بيانات الصيدلية اتغيرت بعد المراجعة. ابدأ الاستعادة من جديد.');
+      const mismatch = reads.findIndex((snapshot,i)=>
+        sharedShape(changes[i].ref.path, (snapshot.data() ?? {}) as RecordData) !== sharedShape(changes[i].ref.path, changes[i].prior ?? {}));
+      if (mismatch >= 0) {
+        throw new Error('بيانات الصيدلية اتغيرت بعد المراجعة (' + changes[mismatch].ref.path + '). ابدأ الاستعادة من جديد.');
       }
       for (const {ref,data} of changes) tx.set(ref,data);
       tx.set(doc(store,'audit',audit.id),JSON.parse(JSON.stringify(audit)));

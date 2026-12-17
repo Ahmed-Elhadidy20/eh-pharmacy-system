@@ -288,7 +288,7 @@ export interface StocktakeLine {
 export interface Stocktake {
   id: string;
   createdAt: string;
-  type: 'count' | 'writeoff';   // جرد فعلي / تسوية تالف أو منتهي
+  type: 'count' | 'writeoff' | 'adjust';   // جرد فعلي / تسوية تالف أو منتهي / تصحيح بسبب واضح
   note: string;
   lines: StocktakeLine[];
   userName: string;

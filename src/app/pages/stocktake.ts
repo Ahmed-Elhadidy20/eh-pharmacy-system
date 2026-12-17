@@ -103,18 +103,25 @@ import { Toast } from '../core/toast';
               <label class="tiny">الكمية</label>
               <input class="num" type="number" min="1" step="1" [(ngModel)]="woQty">
             </div>
-            <div class="field" style="width:170px">
-              <label class="tiny">السبب</label>
-              <app-picker [options]="reasonOptions" [value]="woReason" (valueChange)="woReason = $event" placeholder="السبب…" />
+            <div class="field grow" style="min-width:200px">
+              <label class="tiny">السبب (نص حر — إلزامي)</label>
+              <input [(ngModel)]="woReason" placeholder="مثال: تالف، فرق جرد، تصحيح إلغاء فاتورة">
             </div>
             <div class="field grow" style="min-width:200px">
               <label class="tiny">تفاصيل (اختياري)</label>
               <input [(ngModel)]="woNote" placeholder="مثال: علبة مفتوحة">
             </div>
-            <button class="btn" (click)="submitWriteOff()" [disabled]="!woItem || !(woQty > 0) || saving() || !auth.can('items.edit')">
+            <button class="btn" (click)="submitWriteOff()" [disabled]="!woItem || !(woQty > 0) || !woReason.trim() || saving() || !auth.can('items.edit')">
               <app-icon name="trash" [size]="15" /> تسجيل التسوية
             </button>
           </div>
+          <div class="row wrap" style="gap:6px;margin-top:8px">
+            <span class="tiny muted">اقتراحات سريعة:</span>
+            @for (r of reasonOptions; track r.value) {
+              <button class="chip" type="button" (click)="woReason = r.value">{{ r.label }}</button>
+            }
+          </div>
+          <div class="tiny muted" style="margin-top:6px">السبب بيتسجل في سجل الحركات زي ما كتبته — اكتبه واضح عشان المدير يعرف الحركة دي ليه.</div>
         </div>
       }
 
@@ -155,7 +162,7 @@ export class StocktakePage {
 
   woItem = '';
   woQty = 1;
-  woReason = 'تالف';
+  woReason = '';
   woNote = '';
 
   items = computed(() => this.db.items().filter(i => i.active).slice().sort((a, b) => a.tradeName.localeCompare(b.tradeName)));

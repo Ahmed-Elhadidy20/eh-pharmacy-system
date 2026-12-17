@@ -1550,14 +1550,30 @@ export class Db {
     if (sale.voided) throw new Error('الفاتورة ملغاة بالفعل');
     if (!reason.trim()) throw new Error('اكتب سبب الإلغاء');
     const batches = st.batches.map(b => ({ ...b }));
+    // الكميات اللي رجعت قبل كده بمرتجع مربوط بالفاتورة ما ترجعش تاني — وإلا المخزون بيتضاعف
+    const returnedByItem = new Map<string, number>();
+    for (const r of st.returns.filter(x => x.saleId === sale.id)) {
+      for (const rl of r.lines) returnedByItem.set(rl.itemId, round2((returnedByItem.get(rl.itemId) ?? 0) + rl.qty));
+    }
     for (const l of sale.lines) {
       // الفواتير القديمة (قبل بيع الوحدة الصغرى) مفيهاش stockUnits — كمية البيع فيها بالعلبة
       const perBox = Math.max(1, this.item(l.itemId)?.unitsPerBox ?? 1);
       const stockQty = l.stockUnits ?? (l.qty * perBox);
+      const returned = returnedByItem.get(l.itemId) ?? 0;
+      const share = l.qty > 0 ? Math.max(0, l.qty - returned) / l.qty : 0;
+      if (share <= 0) continue;
       const allocs = l.allocs?.length ? l.allocs : (l.batchId ? [{ batchId: l.batchId, qty: stockQty }] : []);
+      const expected = round2(stockQty * share);
+      let added = 0;
       for (const a of allocs) {
         const b = batches.find(x => x.id === a.batchId);
-        if (b) b.qty = round2(b.qty + a.qty);
+        if (!b) continue;
+        const add = round2(a.qty * share);
+        b.qty = round2(b.qty + add);
+        added = round2(added + add);
+      }
+      if (Math.abs(added - expected) > 0.01) {
+        throw new Error('الإلغاء مش هيقدر يرجّع الكميات بدقة على التشغيلات بعد المرتجع — راجع المرتجع الأول.');
       }
     }
     const voided: Sale = {
@@ -1680,7 +1696,7 @@ export class Db {
   /** جرد فعلي أو تسوية: يضبط رصيد المخزون على المعدود ويسجّل الفرق بالتفصيل */
   applyStocktake(
     lines: Array<{ itemId: string; countedQty: number }>,
-    opts: { note?: string; userName: string; userId?: string; type?: 'count' | 'writeoff'; shiftId?: string },
+    opts: { note?: string; userName: string; userId?: string; type?: 'count' | 'writeoff' | 'adjust'; shiftId?: string },
   ): Stocktake {
     const st = this.state();
     const batches = st.batches.map(b => ({ ...b }));
@@ -1740,6 +1756,21 @@ export class Db {
     const current = this.stockOf(itemId);
     return this.applyStocktake([{ itemId, countedQty: round2(Math.max(0, current - qty)) }],
       { note: reason, userName, userId, type: 'writeoff' });
+  }
+
+  /**
+   * تسوية مخزون بسبب واضح (تصحيح آلي أو يدوي). السبب والتفاصيل بيتسجلوا زي ما هما،
+   * وممنوع تتسجل تسوية من غير سبب حقيقي — عشان سجل الحركات يفضل مفهوم للمدير.
+   */
+  adjustStock(input: { itemId: string; qty: number; reason: string; details?: string; userName: string; userId?: string }): Stocktake {
+    if (!(input.qty > 0)) throw new Error('الكمية لازم تكون أكبر من صفر');
+    const reason = (input.reason || '').trim();
+    if (!reason) throw new Error('اكتب سبب التسوية');
+    const details = (input.details || '').trim();
+    const note = details ? `${reason} — ${details}` : reason;
+    const current = this.stockOf(input.itemId);
+    return this.applyStocktake([{ itemId: input.itemId, countedQty: round2(Math.max(0, current - input.qty)) }],
+      { note, userName: input.userName, userId: input.userId, type: 'adjust' });
   }
 
   /** تراجع عن الإلغاء (يرجّع الفاتورة ويخصم الكميات تاني) */

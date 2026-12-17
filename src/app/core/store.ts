@@ -569,7 +569,13 @@ export class Db {
   private sharedSnapshotRow(row: Record<string, unknown>, key: ArrayKey): Record<string, unknown> {
     const clean = this.clean(row);
     if (!this.separateCosts) return clean;
-    if (key === 'items' || key === 'batches') return splitStockCost(clean).shared;
+    if (key === 'items' || key === 'batches') {
+      // لو فيه تكلفة في المستند والجلسة دي مش مسموح لها تأرشفها، بنرفض الكتابة بدل ما التكلفة تضيع
+      if (!this.canReadCost && typeof clean['buyPrice'] === 'number') {
+        throw new Error('التكلفة مش هتتأرشف من الجلسة دي — العملية اتوقفت عشان التكلفة ما تضيعش');
+      }
+      return splitStockCost(clean).shared;
+    }
     if (key === 'sales') return { ...splitInvoiceCosts(clean as { lines: SaleLine[] }).shared, costSchema: 2 };
     return clean;
   }
@@ -939,7 +945,13 @@ export class Db {
     const aud = this.makeAudit('stock.receive', 'stock', item.tradeName,
       `استلام ${input.qty} ${item.unit} — تشغيلة ${shared.batchNo} — انتهاء ${expiry}${supplier ? ' — ' + supplier.name : ''}`,
       input.userName, input.userId);
+    // التكلفة لازم تتأرشف مع التشغيلة في نفس المعاملة — استلام من غير تكلفة بيضيّع التكلفة أول تعديل على التشغيلة.
+    // اللي مش مسموح له يشوف التكلفة (كاشير) ما ينفعش نطالبه بيها، والتشغيلة بتتسجل من غير تكلفة معروفة.
+    if (input.buyPrice === undefined && this.canReadCost) {
+      throw new Error('سعر الشراء مطلوب عشان تكلفة التشغيلة تتأرشف — اكتب سعر الشراء قبل الاستلام');
+    }
     const buyPrice = input.buyPrice === undefined ? undefined : round2(input.buyPrice / perBox);
+    if (buyPrice !== undefined && (!Number.isFinite(buyPrice) || buyPrice < 0)) throw new Error('سعر الشراء غير صالح');
     if (this.demo || this.localEngine) {
       const batch = { ...shared, buyPrice: buyPrice ?? round2(item.buyPrice / perBox) };
       this.commit({ ...st, batches: [...st.batches, batch], audit: [aud, ...st.audit] });
@@ -955,6 +967,7 @@ export class Db {
         }
         tx.set(doc(paths, 'batches', id), shared);
         tx.set(doc(paths, 'audit', aud.id), JSON.parse(JSON.stringify(aud)));
+        // الأرشفة جوه نفس المعاملة: لو فشلت، الاستلام كله يفشل (مفيش تشغيلة بتتسجل بتكلفة من غير أرشيف)
         if (buyPrice !== undefined) tx.set(doc(paths, 'privateCosts', `batches:${id}`), { source:'batches', id, buyPrice });
       });
     } catch (error) {

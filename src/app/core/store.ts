@@ -2303,7 +2303,10 @@ export class Db {
     const rollback = await backups.save(current, userName, userId, 'نسخة ما قبل الاستعادة من الجهاز');
     const entry = this.makeAudit('backup.restore', 'backup', 'نسخة الجهاز',
       'استعادة من نسخة الجهاز — نسخة الرجوع: ' + rollback.id, userName, userId);
-    await backups.apply(target, current, entry);
+    // بنقرأ الوضع الحالي تاني قبل الكتابة مباشرة، عشان أي تغيير حصل بين المراجعة والتنفيذ ما يفشّلش الاستعادة
+    const fresh = await backups.read();
+    backups.preview(target, fresh);
+    await backups.apply(target, fresh, entry);
     await this.loadAll();
   }
 

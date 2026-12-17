@@ -2,7 +2,7 @@ import { Component, computed, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Auth } from '../core/auth';
 import { Db } from '../core/store';
-import { addDays, downloadCsv, fmtDate, fmtDateTime, money, moneyShort, paymentLabel, ymd } from '../core/util';
+import { addDays, downloadCsv, fmtDate, fmtDateTime, money, moneyShort, paymentLabel, round2, ymd } from '../core/util';
 import { Icon } from '../shared/icon';
 
 @Component({
@@ -45,11 +45,19 @@ import { Icon } from '../shared/icon';
           <div class="value num">{{ moneyShort(total()) }}</div>
           <div class="foot">{{ count() }} فاتورة</div>
         </div>
+        <div class="card kpi">
+          <div class="row between"><span class="label">صافي الإيراد</span><span class="ico" style="background:#e0f2fe;color:#0369a1"><app-icon name="chart" [size]="18" /></span></div>
+          <div class="value num">{{ moneyShort(netTotal()) }}</div>
+          <div class="foot">الإجمالي ناقص المرتجعات {{ moneyShort(returnsTotal()) }}</div>
+        </div>
         @if (auth.can('profit')) {
           <div class="card kpi">
-            <div class="row between"><span class="label">الأرباح التقديرية</span><span class="ico" style="background:#dcfce7;color:#15803d"><app-icon name="chart" [size]="18" /></span></div>
-            <div class="value num" style="color:#15803d">{{ profit() === null ? '—' : moneyShort(profit()) }}</div>
-            <div class="foot">{{ margin() === null ? 'فيه فواتير تكلفة أصنافها مش معروفة' : 'هامش ' + margin() + '%' }}</div>
+            <div class="row between"><span class="label">صافي الربح التقديري</span><span class="ico" style="background:#dcfce7;color:#15803d"><app-icon name="chart" [size]="18" /></span></div>
+            <div class="value num" style="color:#15803d">{{ netProfit() === null ? '—' : moneyShort(netProfit()) }}</div>
+            <div class="foot">
+              @if (netProfit() === null) { فيه فواتير تكلفة أصنافها مش معروفة }
+              @else { هامش {{ netMargin() }}% على الصافي@if (costPartial()) { — تقديري: {{ unknownCostReturns() }} مرتجع تكلفته غير مسجلة } }
+            </div>
           </div>
         }
         <div class="card kpi">
@@ -61,6 +69,48 @@ import { Icon } from '../shared/icon';
           <div class="row between"><span class="label">المرتجعات</span><span class="ico" style="background:#fee2e2;color:#b91c1c"><app-icon name="logout" [size]="18" /></span></div>
           <div class="value num" style="color:#b91c1c">{{ moneyShort(returnsTotal()) }}</div>
           <div class="foot">{{ returnsCount() }} عملية مرتجع</div>
+        </div>
+        @if (testReturns().length || testStocktakes().length) {
+          <div class="card kpi">
+            <div class="row between"><span class="label">أثر فحص (مستبعد)</span><span class="badge warn">فحص</span></div>
+            <div class="value num">{{ moneyShort(testReturnsTotal()) }}</div>
+            <div class="foot">{{ testReturns().length }} مرتجع + {{ testStocktakes().length }} تسوية — مش داخلين في الأرقام فوق</div>
+          </div>
+        }
+      </div>
+
+      <div class="grid two-col">
+        <div class="card">
+          <div class="card-head"><h3>التسويات والهالك حسب السبب</h3><span class="badge warn">{{ moneyShort(wastageTotal()) }}</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>السبب</th><th>النوع</th><th>عمليات</th><th>كمية</th><th>القيمة</th></tr></thead>
+              <tbody>
+                @for (w of wastageGroups(); track w.key) {
+                  <tr>
+                    <td style="font-weight:600">{{ w.reason }}</td>
+                    <td class="muted">{{ w.typeLabel }}</td>
+                    <td class="num">{{ w.count }}</td>
+                    <td class="num">{{ w.qty }}</td>
+                    <td class="num">{{ money(w.value) }}</td>
+                  </tr>
+                } @empty {
+                  <tr><td colspan="5"><div class="empty">مفيش تسويات في الفترة دي</div></td></tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>كاش المرتجعات</h3><span class="badge">{{ cashReturnsCount() }} عملية</span></div>
+          <div class="card-body stack" style="gap:10px">
+            <div class="row between small"><span>داخل وردية</span><span class="num">{{ money(cashReturnsInShift()) }}</span></div>
+            <div class="row between small"><span>خارج وردية (مرتجع بدون وردية)</span><span class="num">{{ money(cashReturnsOffShift()) }}</span></div>
+            <div class="divider"></div>
+            <div class="row between small" style="font-weight:800"><span>إجمالي كاش خارج للعملاء</span><span class="num">{{ money(cashReturnsInShift() + cashReturnsOffShift()) }}</span></div>
+            <div class="tiny muted">المرتجعات اللي من غير وردية مش بتظهر في تقفيل أي درج، عشان كده ليها سطر لوحده هنا.</div>
+          </div>
         </div>
       </div>
       }
@@ -236,7 +286,7 @@ export class ReportsPage {
   margin = computed(() => { const p = this.profit(); return p === null ? null : this.total() ? Math.round((p / this.total()) * 100) : 0; });
   units = computed(() => this.sales().reduce((a, s) => a + s.lines.reduce((x, l) => x + l.qty, 0), 0));
 
-  private returnsInRange() {
+  private allReturnsInRange() {
     const r = this.range();
     const from = Date.parse(r.from + 'T00:00:00');
     const to = Date.parse(r.to + 'T23:59:59');
@@ -245,8 +295,77 @@ export class ReportsPage {
       return t >= from && t <= to;
     });
   }
+  /** المرتجعات الحقيقية: أثر الفحص مستبعد من كل الإجماليات */
+  private returnsInRange() { return this.allReturnsInRange().filter(r => !r.test); }
   returnsCount = computed(() => this.returnsInRange().length);
-  returnsTotal = computed(() => this.returnsInRange().reduce((a, r) => a + r.total, 0));
+  returnsTotal = computed(() => round2(this.returnsInRange().reduce((a, r) => a + r.total, 0)));
+
+  testReturns = computed(() => this.allReturnsInRange().filter(r => r.test));
+  testReturnsTotal = computed(() => round2(this.testReturns().reduce((a, r) => a + r.total, 0)));
+
+  /** تكلفة البضاعة اللي رجعت — الربح الصافي بيقل بقدر (المرتجع − تكلفته) */
+  private returnsCost() {
+    let cost = 0, unknown = 0;
+    for (const r of this.returnsInRange()) {
+      const c = this.db.returnCost(r);
+      cost += c.cost;
+      if (!c.known) unknown++;
+    }
+    return { cost: round2(cost), unknown };
+  }
+  costPartial = computed(() => this.returnsCost().unknown > 0);
+  unknownCostReturns = computed(() => this.returnsCost().unknown);
+
+  netTotal = computed(() => round2(this.total() - this.returnsTotal()));
+  netProfit = computed(() => {
+    const gross = this.profit();
+    if (gross === null) return null;
+    return round2(gross - this.returnsTotal() + this.returnsCost().cost);
+  });
+  netMargin = computed(() => {
+    const p = this.netProfit();
+    const n = this.netTotal();
+    return p === null || !n ? null : Math.round((p / n) * 100);
+  });
+
+  private stocktakesInRange() {
+    const r = this.range();
+    const from = Date.parse(r.from + 'T00:00:00');
+    const to = Date.parse(r.to + 'T23:59:59');
+    return this.db.stocktakes().filter(x => {
+      const t = Date.parse(x.createdAt);
+      return t >= from && t <= to;
+    });
+  }
+  testStocktakes = computed(() => this.stocktakesInRange().filter(x => x.test));
+
+  wastageGroups = computed(() => {
+    const map = new Map<string, { key: string; reason: string; typeLabel: string; count: number; qty: number; value: number }>();
+    for (const st of this.stocktakesInRange()) {
+      if (st.test) continue;
+      const changed = st.lines.filter(l => l.diff !== 0);
+      if (!changed.length) continue;
+      const value = round2(changed.reduce((a, l) => a + Math.abs(l.cost), 0));
+      const qty = round2(changed.reduce((a, l) => a + Math.abs(l.diff), 0));
+      const reason = (st.note || '').trim() || 'بدون سبب';
+      const typeLabel = st.type === 'count' ? 'جرد' : st.type === 'writeoff' ? 'تالف/منتهي' : 'تصحيح';
+      const key = typeLabel + '|' + reason;
+      const cur = map.get(key) ?? { key, reason, typeLabel, count: 0, qty: 0, value: 0 };
+      cur.count++;
+      cur.qty = round2(cur.qty + qty);
+      cur.value = round2(cur.value + value);
+      map.set(key, cur);
+    }
+    return [...map.values()].sort((a, b) => b.value - a.value);
+  });
+  wastageTotal = computed(() => round2(this.wastageGroups().reduce((a, w) => a + w.value, 0)));
+
+  private cashReturns() {
+    return this.returnsInRange().filter(r => (r.refundMethod ?? 'cash') === 'cash');
+  }
+  cashReturnsCount = computed(() => this.cashReturns().length);
+  cashReturnsInShift = computed(() => round2(this.cashReturns().filter(r => !!r.shiftId).reduce((a, r) => a + r.total, 0)));
+  cashReturnsOffShift = computed(() => round2(this.cashReturns().filter(r => !r.shiftId).reduce((a, r) => a + r.total, 0)));
 
   days = computed(() => {
     const r = this.range();
@@ -302,8 +421,11 @@ export class ReportsPage {
       ['الإجمالي', this.total()],
       ['عدد الفواتير', this.count()],
       ['متوسط الفاتورة', Math.round(this.avg() * 100) / 100],
-      ...(showCost ? [['الأرباح التقديرية', profit === null ? 'غير معروف' : Math.round(profit * 100) / 100]] : []),
+      ...(showCost ? [['الأرباح التقديرية (إجمالي)', profit === null ? 'غير معروف' : Math.round(profit * 100) / 100]] : []),
       ['المرتجعات', this.returnsTotal()],
+      ['صافي الإيراد', this.netTotal()],
+      ...(showCost ? [['صافي الربح التقديري', this.netProfit() === null ? 'غير معروف' : Math.round(this.netProfit()! * 100) / 100]] : []),
+      ['مرتجعات أثر فحص (مستبعدة)', this.testReturnsTotal()],
       [],
       ['الصنف', 'الكمية المباعة', 'الإيراد', ...(showCost ? ['الربح'] : [])],
       ...this.top().map(t => [t.name, t.qty, Math.round(t.revenue * 100) / 100, ...(showCost ? [t.profit === null ? 'غير معروف' : Math.round(t.profit * 100) / 100] : [])]),

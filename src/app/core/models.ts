@@ -141,6 +141,8 @@ export interface ReturnLine {
   holding?: boolean;
   /** المدير قرر إنها ما تدخلش المخزون */
   rejected?: boolean;
+  /** تكلفة الوحدة المرتجعة وقت المرتجع — عشان الربح الصافي يتحسب صح */
+  cost?: number;
 }
 
 export interface ReturnDoc {
@@ -161,6 +163,10 @@ export interface ReturnDoc {
   requestId?: string;
   /** قيمة الكميات المحجوزة في منطقة المراجعة (مش مدفوعة للعميل) */
   holdingTotal?: number;
+  /** ملاحظة حرة على المرتجع (سبب تفصيلي) */
+  note?: string;
+  /** أثر فحص: مرتجع تجريبي — بيتشال من إجماليات التقارير ويظهر في سطر منفصل */
+  test?: boolean;
 }
 
 export interface Supplier {
@@ -294,6 +300,8 @@ export interface Stocktake {
   userName: string;
   userId: string;
   shiftId?: string;
+  /** أثر فحص: تسوية تجريبية — بتتشال من إجماليات الهالك وتظهر في سطر منفصل */
+  test?: boolean;
 }
 
 export interface DispensingRecord {

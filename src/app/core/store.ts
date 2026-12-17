@@ -797,6 +797,41 @@ export class Db {
     return cost === null ? null : sale.total - cost;
   }
 
+  /** تكلفة الوحدة المباعة من سطر فاتورة (بتحل التكلفة المنفصلة/الأرشيف) */
+  saleUnitCost(sale: Sale, itemId: string): number | null {
+    const index = sale.lines.findIndex(l => l.itemId === itemId);
+    if (index < 0) return null;
+    const line = sale.lines[index];
+    const qty = line.qty || 1;
+    if (!this.separateCosts) return line.cost;
+    if (!this.canReadCost) return null;
+    const archive = this.oldInvoiceCosts().get(sale.id);
+    const total = invoiceCost([line], archive
+      ? { invoiceId: sale.id, unitCosts: [archive.unitCosts[index] ?? null] } : undefined, this.batchCosts());
+    return total === null ? null : total / qty;
+  }
+
+  /** تكلفة البضاعة اللي رجعت: بتقلل الربح الصافي بقدر ما أثرها */
+  returnCost(r: ReturnDoc): { cost: number; known: boolean } {
+    const sale = r.saleId ? this.state().sales.find(s => s.id === r.saleId) : undefined;
+    let cost = 0;
+    let known = true;
+    for (const l of r.lines) {
+      let unit = l.cost;
+      if (unit === undefined && sale) {
+        const fromSale = this.saleUnitCost(sale, l.itemId);
+        if (fromSale !== null) unit = fromSale;
+      }
+      if (unit === undefined && this.canReadCost) {
+        const item = this.item(l.itemId);
+        if (item && typeof item.buyPrice === 'number') unit = item.buyPrice / Math.max(1, item.unitsPerBox ?? 1);
+      }
+      if (unit === undefined) { known = false; unit = 0; }
+      cost += l.qty * unit;
+    }
+    return { cost: round2(cost), known };
+  }
+
   profitFor(sales: readonly Sale[]): number | null {
     let result = 0;
     for (const sale of sales) {
@@ -1696,7 +1731,7 @@ export class Db {
   /** جرد فعلي أو تسوية: يضبط رصيد المخزون على المعدود ويسجّل الفرق بالتفصيل */
   applyStocktake(
     lines: Array<{ itemId: string; countedQty: number }>,
-    opts: { note?: string; userName: string; userId?: string; type?: 'count' | 'writeoff' | 'adjust'; shiftId?: string },
+    opts: { note?: string; userName: string; userId?: string; type?: 'count' | 'writeoff' | 'adjust'; shiftId?: string; test?: boolean },
   ): Stocktake {
     const st = this.state();
     const batches = st.batches.map(b => ({ ...b }));
@@ -1737,32 +1772,32 @@ export class Db {
     const doc: Stocktake = {
       id: uid('stk-'), createdAt: new Date().toISOString(), type: opts.type ?? 'count',
       note: (opts.note ?? '').trim(), lines: out, userName: opts.userName,
-      userId: opts.userId ?? '', shiftId: opts.shiftId,
+      userId: opts.userId ?? '', shiftId: opts.shiftId, test: opts.test || undefined,
     };
     const value = round2(changed.reduce((a, l) => a + Math.abs(l.cost), 0));
     const label = doc.type === 'writeoff' ? 'تسوية مخزون' : 'جرد';
     const aud = this.makeAudit(
       doc.type === 'writeoff' ? 'stock.writeoff' : 'stock.count', 'stock', 'جرد المخزون',
-      `${label}: ${changed.length} صنف بفرق${doc.note ? ' — ' + doc.note : ''}`, opts.userName, opts.userId ?? '', value,
+      `${label}: ${changed.length} صنف بفرق${doc.note ? ' — ' + doc.note : ''}${doc.test ? ' — أثر فحص' : ''}`, opts.userName, opts.userId ?? '', value,
     );
     this.commit({ ...st, batches, stocktakes: [doc, ...st.stocktakes], audit: [aud, ...st.audit] });
     return doc;
   }
 
   /** تسوية تالف/منتهي: تخصم كمية بسبب واضح */
-  writeOff(itemId: string, qty: number, reason: string, userName: string, userId?: string): Stocktake {
+  writeOff(itemId: string, qty: number, reason: string, userName: string, userId?: string, test?: boolean): Stocktake {
     if (!(qty > 0)) throw new Error('الكمية لازم تكون أكبر من صفر');
     if (!reason.trim()) throw new Error('اكتب سبب التسوية');
     const current = this.stockOf(itemId);
     return this.applyStocktake([{ itemId, countedQty: round2(Math.max(0, current - qty)) }],
-      { note: reason, userName, userId, type: 'writeoff' });
+      { note: reason, userName, userId, type: 'writeoff', test });
   }
 
   /**
    * تسوية مخزون بسبب واضح (تصحيح آلي أو يدوي). السبب والتفاصيل بيتسجلوا زي ما هما،
    * وممنوع تتسجل تسوية من غير سبب حقيقي — عشان سجل الحركات يفضل مفهوم للمدير.
    */
-  adjustStock(input: { itemId: string; qty: number; reason: string; details?: string; userName: string; userId?: string }): Stocktake {
+  adjustStock(input: { itemId: string; qty: number; reason: string; details?: string; userName: string; userId?: string; test?: boolean }): Stocktake {
     if (!(input.qty > 0)) throw new Error('الكمية لازم تكون أكبر من صفر');
     const reason = (input.reason || '').trim();
     if (!reason) throw new Error('اكتب سبب التسوية');
@@ -1770,7 +1805,7 @@ export class Db {
     const note = details ? `${reason} — ${details}` : reason;
     const current = this.stockOf(input.itemId);
     return this.applyStocktake([{ itemId: input.itemId, countedQty: round2(Math.max(0, current - input.qty)) }],
-      { note, userName: input.userName, userId: input.userId, type: 'adjust' });
+      { note, userName: input.userName, userId: input.userId, type: 'adjust', test: input.test });
   }
 
   /** تراجع عن الإلغاء (يرجّع الفاتورة ويخصم الكميات تاني) */
@@ -1834,7 +1869,7 @@ export class Db {
     reqLines: Array<{ itemId: string; qty: number }>,
     reason: string,
     userName: string,
-    opts?: { userId?: string; shiftId?: string; refundMethod?: ReturnDoc['refundMethod'] },
+    opts?: { userId?: string; shiftId?: string; refundMethod?: ReturnDoc['refundMethod']; note?: string; test?: boolean },
   ): Promise<ReturnDoc> {
     const st = this.state();
     const sale = st.sales.find(s => s.id === saleId);
@@ -1876,6 +1911,8 @@ export class Db {
       batch.qty = round2(batch.qty + stockQty);
       const nowItem = this.item(rl.itemId);
       const refund = this.refundForLine(sale, rl.itemId, prev, rl.qty);
+      // تكلفة الوحدة المرتجعة: من سطر الفاتورة (أو من الأرشيف لو التكلفة منفصلة)
+      const soldCost = this.saleUnitCost(sale, line.itemId);
       return {
         itemId: rl.itemId,
         name: line.name,
@@ -1884,6 +1921,7 @@ export class Db {
         price: line.netTotal === undefined ? (line.price * (sale.subtotal ? sale.total / sale.subtotal : 0)) : line.netTotal / line.qty,
         total: refund,
         currentPrice: nowItem ? nowItem.sellPrice : undefined,
+        cost: soldCost === null ? undefined : round2(soldCost),
       };
     });
 
@@ -1899,6 +1937,8 @@ export class Db {
       userName,
       shiftId: opts?.shiftId,
       refundMethod: opts?.refundMethod ?? 'cash',
+      note: (opts?.note ?? '').trim() || undefined,
+      test: opts?.test || undefined,
     };
 
     if (round2(sale.returnedTotal + total) > sale.total) throw new Error('قيمة المرتجعات تتجاوز صافي الفاتورة بعد الخصم');
@@ -1908,7 +1948,7 @@ export class Db {
       : s);
 
     const aud = this.makeAudit('return', 'invoice', sale.invoiceNo,
-      `مرتجع ${total} من فاتورة ${sale.invoiceNo} — ${doc.reason}`, userName, opts?.userId ?? '', total);
+      `مرتجع ${total} من فاتورة ${sale.invoiceNo} — ${doc.reason}${doc.test ? ' — أثر فحص' : ''}`, userName, opts?.userId ?? '', total);
     const saved = await this.commit({ ...st, batches, returns: [doc, ...st.returns], sales, audit: [aud, ...st.audit] });
     if (!saved) throw new Error('المرتجع ما اتسجلش على السيرفر — مفيش حاجة اتسجلت. راجع الاتصال وحاول تاني.');
     return doc;
@@ -1928,6 +1968,8 @@ export class Db {
     userId: string;
     shiftId?: string;
     refundMethod?: ReturnDoc['refundMethod'];
+    note?: string;
+    test?: boolean;
   }): Promise<ReturnDoc> {
     const st = this.state();
     if (!this.writable || !input.userId) throw new Error('الحساب ده مش مسموح له يسجل مرتجع');
@@ -1960,9 +2002,13 @@ export class Db {
       const refund = rl.refund === undefined ? round2(rl.qty * unitPrice) : round2(rl.refund);
       if (!Number.isFinite(refund) || refund < 0) throw new Error('مبلغ الاسترداد غير صالح');
       if (holding) holdingTotal = round2(holdingTotal + refund); else cashTotal = round2(cashTotal + refund);
+      const unitCost = this.canReadPurchases
+        ? round2((batch?.buyPrice ?? item.buyPrice) / perBox)
+        : undefined;
       lines.push({
         itemId: item.id, name: item.tradeName, batchId: batch?.id ?? null, qty: rl.qty,
         price: unitPrice, total: refund, currentPrice: item.sellPrice, holding,
+        cost: unitCost === undefined ? undefined : round2(unitCost),
       });
     }
 
@@ -1998,6 +2044,8 @@ export class Db {
       source: 'walk-in',
       requestId,
       holdingTotal,
+      note: (input.note ?? '').trim() || undefined,
+      test: input.test || undefined,
     };
 
     const saved = await this.commit({ ...st, batches, returns: [doc, ...st.returns], audit: [...aud, ...st.audit] });
@@ -2188,6 +2236,12 @@ export class Db {
     const credit = round2(sales.reduce((a, s) => a + Math.max(0, round2(s.total - s.paid - s.returnedTotal)), 0));
     const returnsTotal = round2(returns.reduce((a, r) => a + r.total, 0));
     const cashReturns = round2(returns.filter(r => (r.refundMethod ?? 'cash') === 'cash').reduce((a, r) => a + r.total, 0));
+    // مرتجعات كاش من غير وردية: بتقع في نفس الفترة بس مش من درج الوردية — بتتعرض في سطر منفصل
+    const windowEnd = shift.closedAt ? Date.parse(shift.closedAt) : Date.now();
+    const offShift = this.state().returns.filter(r =>
+      !r.shiftId && !r.test && (r.refundMethod ?? 'cash') === 'cash'
+      && Date.parse(r.createdAt) >= Date.parse(shift.openedAt) && Date.parse(r.createdAt) <= windowEnd);
+    const offShiftReturns = round2(offShift.reduce((a, r) => a + r.total, 0));
     const cashPayments = round2(pays.filter(p => p.method === 'cash').reduce((a, p) => a + p.amount, 0));
     const otherPayments = round2(pays.filter(p => p.method !== 'cash').reduce((a, p) => a + p.amount, 0));
     const expectedCash = round2(shift.openingFloat + cash - cashReturns + cashPayments);
@@ -2196,6 +2250,7 @@ export class Db {
       total: round2(sales.reduce((a, s) => a + s.total, 0)),
       cash: round2(cash), card: round2(card), wallet: round2(wallet), credit,
       returnsTotal, cashReturns, cashPayments, otherPayments, expectedCash,
+      offShiftReturns, offShiftReturnsCount: offShift.length,
     };
   }
 

@@ -111,6 +111,10 @@ import { Toast } from '../core/toast';
               <label class="tiny">تفاصيل (اختياري)</label>
               <input [(ngModel)]="woNote" placeholder="مثال: علبة مفتوحة">
             </div>
+            <label style="display:flex;gap:8px;align-items:center;font-size:13px;font-weight:600">
+              <input type="checkbox" style="width:auto" [(ngModel)]="woTest">
+              <span>أثر فحص</span>
+            </label>
             <button class="btn" (click)="submitWriteOff()" [disabled]="!woItem || !(woQty > 0) || !woReason.trim() || saving() || !auth.can('items.edit')">
               <app-icon name="trash" [size]="15" /> تسجيل التسوية
             </button>
@@ -132,6 +136,7 @@ import { Toast } from '../core/toast';
               <div class="row between wrap">
                 <div>
                   <b class="small">{{ d.type === 'writeoff' ? 'تسوية' : 'جرد' }} — {{ d.lines.length }} صنف</b>
+                  @if (d.test) { <span class="badge warn" style="margin-inline-start:6px">أثر فحص</span> }
                   <span class="tiny muted"> · {{ date(d.createdAt) }} · {{ d.userName }}</span>
                   @if (d.note) { <div class="tiny muted">{{ d.note }}</div> }
                 </div>
@@ -164,6 +169,8 @@ export class StocktakePage {
   woQty = 1;
   woReason = '';
   woNote = '';
+  /** تسوية تجريبية: مش داخلة في إجماليات الهالك */
+  woTest = false;
 
   items = computed(() => this.db.items().filter(i => i.active).slice().sort((a, b) => a.tradeName.localeCompare(b.tradeName)));
   catOptions = () => [
@@ -233,9 +240,9 @@ export class StocktakePage {
     this.saving.set(true);
     try {
       const reason = this.woReason + (this.woNote.trim() ? ' — ' + this.woNote.trim() : '');
-      this.db.writeOff(this.woItem, this.woQty, reason, this.auth.user()?.name ?? '—', this.auth.user()?.id);
-      this.toast.show('اتسجلت التسوية واتخصمت من المخزون', 'ok');
-      this.woItem = ''; this.woQty = 1; this.woNote = '';
+      this.db.writeOff(this.woItem, this.woQty, reason, this.auth.user()?.name ?? '—', this.auth.user()?.id, this.woTest);
+      this.toast.show(this.woTest ? 'اتسجلت التسوية كأثر فحص — مش داخلة في التقارير' : 'اتسجلت التسوية واتخصمت من المخزون', 'ok');
+      this.woItem = ''; this.woQty = 1; this.woNote = ''; this.woTest = false;
     } catch (e) {
       this.toast.show((e as Error).message, 'err');
     } finally {

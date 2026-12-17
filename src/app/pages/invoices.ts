@@ -204,7 +204,7 @@ interface RetGroup {
                     <td class="num">{{ r.invoiceNo }}</td>
                     <td class="tiny">{{ lineNames(r.lines) }}</td>
                     <td class="num" style="font-weight:700">{{ money(r.total) }}</td>
-                    <td class="tiny">{{ r.reason }}</td>
+                    <td class="tiny">{{ r.reason }}@if (r.test) { <span class="badge warn" style="margin-inline-start:6px">أثر فحص</span> }@if (!r.shiftId) { <span class="badge" style="margin-inline-start:6px">خارج وردية</span> }</td>
                     <td class="tiny">{{ r.userName }}</td>
                   </tr>
                 } @empty {
@@ -353,6 +353,10 @@ interface RetGroup {
               <label>سبب الإرجاع</label>
               <input [(ngModel)]="reason" placeholder="مثال: العميل رجع العلبة / صنف غلط">
             </div>
+            <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:10px;font-weight:600">
+              <input type="checkbox" style="width:auto" [(ngModel)]="returnTest">
+              <span>أثر فحص — مرتجع تجريبي (مش بيتحسب في التقارير)</span>
+            </label>
             @if (retError()) { <div class="alert-err" style="margin-top:10px">{{ retError() }}</div> }
             <div class="row between" style="margin-top:14px;font-weight:800">
               <span>قيمة المرتجع</span>
@@ -415,6 +419,10 @@ interface RetGroup {
           @if (w.lines.length) {
             <label>سبب المرتجع</label>
             <input [ngModel]="w.reason" (ngModelChange)="setWReason($event)" placeholder="مثال: العميل رجع الشاش">
+            <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:8px;font-weight:600">
+              <input type="checkbox" style="width:auto" [ngModel]="!!w.test" (ngModelChange)="setWTest($event)">
+              <span>أثر فحص — مرتجع تجريبي (مش بيتحسب في التقارير)</span>
+            </label>
             <div class="tiny muted" style="margin-top:6px">
               كاش خارج: <b class="num">{{ money(walkInCash()) }}</b>
               @if (walkInHolding() > 0) { — محتاج مراجعة: <b class="num">{{ money(walkInHolding()) }}</b> (مش بيتدفع) }
@@ -510,6 +518,8 @@ export class InvoicesPage {
   returnSale = signal<Sale | null>(null);
   retQty = signal<Record<string, number>>({});
   reason = '';
+  /** مرتجع تجريبي: مش بيتحسب في إجماليات التقارير */
+  returnTest = false;
 
   private matchesQuery(s: Sale, q: string): boolean {
     const digits = q.replace(/[^0-9]/g, '');
@@ -695,6 +705,7 @@ export class InvoicesPage {
     this.detail.set(null);
     this.retQty.set({});
     this.reason = '';
+    this.returnTest = false;
     this.returnSale.set(s);
   }
 
@@ -735,9 +746,12 @@ export class InvoicesPage {
         userId: u.id,
         shiftId: this.db.myOpenShift(u.id)?.id,
         refundMethod: s.payment === 'credit' ? 'none' : 'cash',
+        test: this.returnTest,
       });
+      const wasTest = this.returnTest;
       this.returnSale.set(null);
-      this.toast.show('تم تسجيل المرتجع وإرجاع الكمية للمخزون', 'ok');
+      this.returnTest = false;
+      this.toast.show(wasTest ? 'اتسجل المرتجع كأثر فحص — مش داخل في التقارير' : 'تم تسجيل المرتجع وإرجاع الكمية للمخزون', 'ok');
       this.switchTab('returns');
     } catch (e) {
       this.toast.show((e as Error).message, 'err');
@@ -786,7 +800,7 @@ export class InvoicesPage {
     }
   }
 
-  walkIn = signal<{ requestId: string; lines: Array<{ itemId: string; qty: number; refund: number; batchId: string }>; reason: string } | null>(null);
+  walkIn = signal<{ requestId: string; lines: Array<{ itemId: string; qty: number; refund: number; batchId: string }>; reason: string; test?: boolean } | null>(null);
   wQuery = signal('');
   wPicking = signal(true);
   wSaving = signal(false);
@@ -835,6 +849,7 @@ export class InvoicesPage {
     if (!lines.length) this.wPicking.set(true);
   }
   setWReason(v: string) { const w = this.walkIn(); if (!w) return; this.walkIn.set({ ...w, reason: v }); }
+  setWTest(v: boolean) { const w = this.walkIn(); if (!w) return; this.walkIn.set({ ...w, test: !!v }); }
   async confirmWalkIn() {
     const w = this.walkIn(); const u = this.auth.user();
     if (!w || !u || !w.lines.length || this.wSaving()) return;
@@ -848,6 +863,7 @@ export class InvoicesPage {
         userId: u.id,
         shiftId: this.db.myOpenShift(u.id)?.id,
         refundMethod: 'cash',
+        test: !!w.test,
       });
       this.toast.show(doc.holdingTotal
         ? 'اتسجل في منطقة المراجعة — المخزون ما اتغيرش والفلوس ما اتدفعتش'

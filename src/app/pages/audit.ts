@@ -15,6 +15,7 @@ const ACTION_LABELS: Record<string, string> = {
   'return': 'مرتجع',
   'return.test': 'تعليم أثر فحص (مرتجع)',
   'stock.test': 'تعليم أثر فحص (تسوية)',
+  'test.effect.note': 'قيد توضيحي (أثر فحص)',
   'shift.open': 'فتح وردية',
   'shift.close': 'تقفيل وردية',
   'customer.pay': 'تحصيل من عميل',

@@ -118,6 +118,7 @@ export class Auth {
     this.db.writable = this.session()?.perms?.length !== 0;
     this.db.canReadPurchases = this.can('purchases');
     this.db.canReadCost = this.can('profit');
+    this.db.canManageTestEffect = role === 'admin';
     this.db.canReadUsers = role === 'admin';
     this.db.canReadAudit = this.can('audit') && this.can('profit');
     this.db.canReadInvoices = this.can('reports') || this.can('returns');

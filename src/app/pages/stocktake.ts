@@ -142,7 +142,7 @@ import { Toast } from '../core/toast';
                 </div>
                 <div class="tiny muted num">
                   بفرق {{ changedLines(d) }} صنف · قيمة {{ money(valueOf(d)) }}
-                  @if (auth.can('profit')) {
+                  @if (auth.role() === 'admin') {
                     <button class="btn ghost sm" style="margin-inline-start:8px" [disabled]="!!testBusy()" (click)="toggleTest(d.id, !d.test)">
                       {{ d.test ? 'إلغاء أثر الفحص' : 'علّم أثر فحص' }}
                     </button>

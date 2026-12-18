@@ -15,6 +15,8 @@ service cloud.firestore {
     // كل حاجة تحت صيدلية واحدة: العضوية في نفس الـstoreId شرط قبل أي قراءة أو كتابة
     function inStore(storeId) { return activeUser() && myStore() != '' && myStore() == storeId; }
     function isAdminIn(storeId) { return inStore(storeId) && myRole() == 'admin'; }
+    // مستند من غير علامة «أثر فحص» أو بعلامة false — أي حد مسموح له يعمل العملية العادية
+    function notTestFlag(data) { return !('test' in data) || data.test != true; }
     function canOperateIn(storeId) { return inStore(storeId) && (myRole() == 'admin' || myRole() == 'pharmacist'); }
     function hasPerm(storeId, permission) {
       let user = me();
@@ -128,7 +130,8 @@ service cloud.firestore {
       }
       match /returns/{id} {
         allow read: if hasPerm(storeId, 'reports') || hasPerm(storeId, 'returns');
-        allow create: if hasPerm(storeId, 'returns');
+        // تعليم «أثر فحص» بيمنع العملية من إجماليات التقارير — للمدير بس، حتى وقت الإنشاء
+        allow create: if hasPerm(storeId, 'returns') && (notTestFlag(request.resource.data) || isAdminIn(storeId));
         allow update, delete: if isAdminIn(storeId);
       }
       match /suppliers/{id} {
@@ -169,7 +172,7 @@ service cloud.firestore {
       }
       match /stocktakes/{id} {
         allow read: if canReadCost(storeId);
-        allow create: if canOperateIn(storeId);
+        allow create: if canOperateIn(storeId) && (notTestFlag(request.resource.data) || isAdminIn(storeId));
         allow update, delete: if isAdminIn(storeId);
       }
       match /audit/{id} {
@@ -185,7 +188,9 @@ service cloud.firestore {
                   && id == entry.invoiceId + '-approval'
                   && getAfter(/databases/$(database)/documents/stores/$(storeId)/invoices/$(entry.invoiceId))
                     .data.discountApproval.userId == request.auth.uid
-                : hasPerm(storeId, 'audit');
+                : entry.action in ['return.test', 'stock.test', 'test.effect.note']
+                  ? isAdminIn(storeId) && entry.userId == request.auth.uid
+                  : hasPerm(storeId, 'audit');
         }
         allow update, delete: if false;
       }

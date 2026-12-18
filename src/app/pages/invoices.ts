@@ -196,7 +196,7 @@ interface RetGroup {
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>التاريخ</th><th>الفاتورة الأصلية</th><th>الأصناف</th><th>القيمة</th><th>السبب</th><th>بواسطة</th>@if (auth.can('profit')) { <th></th> }</tr></thead>
+              <thead><tr><th>التاريخ</th><th>الفاتورة الأصلية</th><th>الأصناف</th><th>القيمة</th><th>السبب</th><th>بواسطة</th>@if (auth.role() === 'admin') { <th></th> }</tr></thead>
               <tbody>
                 @for (r of pagedReturns(); track r.id) {
                   <tr>
@@ -206,7 +206,7 @@ interface RetGroup {
                     <td class="num" style="font-weight:700">{{ money(r.total) }}</td>
                     <td class="tiny">{{ r.reason }}@if (r.test) { <span class="badge warn" style="margin-inline-start:6px">أثر فحص</span> }@if (!r.shiftId) { <span class="badge" style="margin-inline-start:6px">غير مربوط بوردية</span> }</td>
                     <td class="tiny">{{ r.userName }}</td>
-                    @if (auth.can('profit')) {
+                    @if (auth.role() === 'admin') {
                       <td class="tiny">
                         <button class="btn ghost sm" [disabled]="testBusy() === r.id" (click)="toggleTest('return', r.id, !r.test)">
                           {{ r.test ? 'إلغاء أثر الفحص' : 'علّم أثر فحص' }}
@@ -215,7 +215,7 @@ interface RetGroup {
                     }
                   </tr>
                 } @empty {
-                  <tr><td [attr.colspan]="auth.can('profit') ? 7 : 6"><div class="empty"><span class="big">↩️</span> {{ emptyReturnsMsg() }}</div></td></tr>
+                  <tr><td [attr.colspan]="auth.role() === 'admin' ? 7 : 6"><div class="empty"><span class="big">↩️</span> {{ emptyReturnsMsg() }}</div></td></tr>
                 }
               </tbody>
             </table>

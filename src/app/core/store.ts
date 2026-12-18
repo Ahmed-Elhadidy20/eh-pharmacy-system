@@ -162,6 +162,8 @@ export class Db {
   /** مين مسموح له يقرأ المشتريات (أسعار الشراء) وقائمة المستخدمين — نفس قواعد Firestore */
   canReadPurchases = false;
   canReadCost = false;
+  /** تعليم أثر الفحص للمدير بس (نفس شرط القواعد على السيرفر: role == admin) */
+  canManageTestEffect = false;
   canReadInvoices = true;
   canReadShifts = true;
   canDispense = true;
@@ -2064,7 +2066,7 @@ export class Db {
     userName: string;
     userId: string;
   }): Promise<void> {
-    if (!this.canReadCost) throw new Error('تعليم أثر الفحص للمدير بس');
+    if (!this.canManageTestEffect) throw new Error('تعليم أثر الفحص للمدير بس');
     if (!input.userId) throw new Error('مفيش مستخدم مسجّل');
     const st = this.state();
     const test = !!input.test;

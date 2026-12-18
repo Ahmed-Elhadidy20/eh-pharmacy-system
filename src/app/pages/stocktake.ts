@@ -142,6 +142,11 @@ import { Toast } from '../core/toast';
                 </div>
                 <div class="tiny muted num">
                   بفرق {{ changedLines(d) }} صنف · قيمة {{ money(valueOf(d)) }}
+                  @if (auth.can('profit')) {
+                    <button class="btn ghost sm" style="margin-inline-start:8px" [disabled]="!!testBusy()" (click)="toggleTest(d.id, !d.test)">
+                      {{ d.test ? 'إلغاء أثر الفحص' : 'علّم أثر فحص' }}
+                    </button>
+                  }
                 </div>
               </div>
             </div>
@@ -232,6 +237,21 @@ export class StocktakePage {
       this.toast.show((e as Error).message, 'err');
     } finally {
       this.saving.set(false);
+    }
+  }
+
+  testBusy = signal<string>('');
+  async toggleTest(id: string, test: boolean) {
+    const u = this.auth.user();
+    if (!u || this.testBusy()) return;
+    this.testBusy.set(id);
+    try {
+      await this.db.markTestEffect({ kind: 'stocktake', id, test, userName: u.name, userId: u.id });
+      this.toast.show(test ? 'اتعلّمت كأثر فحص — اتسجلت في السجل' : 'اتشال تعليم أثر الفحص — اتسجل في السجل', 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.testBusy.set('');
     }
   }
 

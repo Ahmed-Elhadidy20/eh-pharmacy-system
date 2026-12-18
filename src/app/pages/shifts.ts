@@ -236,6 +236,9 @@ import { Toast } from '../core/toast';
                 <div class="row between"><span class="small">محفظة</span><span class="num">{{ money(sum.wallet) }}</span></div>
                 <div class="row between"><span class="small">آجل</span><span class="num">{{ money(sum.credit) }}</span></div>
                 <div class="row between"><span class="small">مرتجعات</span><span class="num">{{ money(sum.returnsTotal) }}</span></div>
+                @if (sum.offShiftReturnsCount) {
+                  <div class="row between"><span class="small">مرتجعات كاش غير مربوطة بوردية (مش في تقفيل الوردية)</span><span class="num">{{ money(sum.offShiftReturns) }} — {{ sum.offShiftReturnsCount }} عملية</span></div>
+                }
                 <div class="row between"><span class="small">تحصيل من العملاء</span><span class="num">{{ money(sum.cashPayments + sum.otherPayments) }}</span></div>
                 <div class="divider"></div>
                 <div class="row between"><span class="small">فكة البداية</span><span class="num">{{ money(s.openingFloat) }}</span></div>

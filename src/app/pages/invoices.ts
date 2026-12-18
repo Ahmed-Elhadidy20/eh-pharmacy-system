@@ -196,7 +196,7 @@ interface RetGroup {
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>التاريخ</th><th>الفاتورة الأصلية</th><th>الأصناف</th><th>القيمة</th><th>السبب</th><th>بواسطة</th></tr></thead>
+              <thead><tr><th>التاريخ</th><th>الفاتورة الأصلية</th><th>الأصناف</th><th>القيمة</th><th>السبب</th><th>بواسطة</th>@if (auth.can('profit')) { <th></th> }</tr></thead>
               <tbody>
                 @for (r of pagedReturns(); track r.id) {
                   <tr>
@@ -204,11 +204,18 @@ interface RetGroup {
                     <td class="num">{{ r.invoiceNo }}</td>
                     <td class="tiny">{{ lineNames(r.lines) }}</td>
                     <td class="num" style="font-weight:700">{{ money(r.total) }}</td>
-                    <td class="tiny">{{ r.reason }}@if (r.test) { <span class="badge warn" style="margin-inline-start:6px">أثر فحص</span> }@if (!r.shiftId) { <span class="badge" style="margin-inline-start:6px">خارج وردية</span> }</td>
+                    <td class="tiny">{{ r.reason }}@if (r.test) { <span class="badge warn" style="margin-inline-start:6px">أثر فحص</span> }@if (!r.shiftId) { <span class="badge" style="margin-inline-start:6px">غير مربوط بوردية</span> }</td>
                     <td class="tiny">{{ r.userName }}</td>
+                    @if (auth.can('profit')) {
+                      <td class="tiny">
+                        <button class="btn ghost sm" [disabled]="testBusy() === r.id" (click)="toggleTest('return', r.id, !r.test)">
+                          {{ r.test ? 'إلغاء أثر الفحص' : 'علّم أثر فحص' }}
+                        </button>
+                      </td>
+                    }
                   </tr>
                 } @empty {
-                  <tr><td colspan="6"><div class="empty"><span class="big">↩️</span> {{ emptyReturnsMsg() }}</div></td></tr>
+                  <tr><td [attr.colspan]="auth.can('profit') ? 7 : 6"><div class="empty"><span class="big">↩️</span> {{ emptyReturnsMsg() }}</div></td></tr>
                 }
               </tbody>
             </table>
@@ -849,6 +856,22 @@ export class InvoicesPage {
     if (!lines.length) this.wPicking.set(true);
   }
   setWReason(v: string) { const w = this.walkIn(); if (!w) return; this.walkIn.set({ ...w, reason: v }); }
+  testBusy = signal<string>('');
+  /** تعليم/إلغاء أثر فحص — للمدير بس، وكل تعليم بيتسجل في السجل */
+  async toggleTest(kind: 'return' | 'stocktake', id: string, test: boolean) {
+    const u = this.auth.user();
+    if (!u || this.testBusy()) return;
+    this.testBusy.set(id);
+    try {
+      await this.db.markTestEffect({ kind, id, test, userName: u.name, userId: u.id });
+      this.toast.show(test ? 'اتعلّم كأثر فحص — اتسجل في السجل' : 'اتشال تعليم أثر الفحص — اتسجل في السجل', 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.testBusy.set('');
+    }
+  }
+
   setWTest(v: boolean) { const w = this.walkIn(); if (!w) return; this.walkIn.set({ ...w, test: !!v }); }
   async confirmWalkIn() {
     const w = this.walkIn(); const u = this.auth.user();

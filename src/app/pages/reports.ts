@@ -105,11 +105,11 @@ import { Icon } from '../shared/icon';
         <div class="card">
           <div class="card-head"><h3>كاش المرتجعات</h3><span class="badge">{{ cashReturnsCount() }} عملية</span></div>
           <div class="card-body stack" style="gap:10px">
-            <div class="row between small"><span>داخل وردية</span><span class="num">{{ money(cashReturnsInShift()) }}</span></div>
-            <div class="row between small"><span>خارج وردية (مرتجع بدون وردية)</span><span class="num">{{ money(cashReturnsOffShift()) }}</span></div>
+            <div class="row between small"><span>مربوط بوردية</span><span class="num">{{ money(cashReturnsInShift()) }}</span></div>
+            <div class="row between small"><span>غير مربوط بوردية</span><span class="num">{{ money(cashReturnsOffShift()) }}</span></div>
             <div class="divider"></div>
-            <div class="row between small" style="font-weight:800"><span>إجمالي كاش خارج للعملاء</span><span class="num">{{ money(cashReturnsInShift() + cashReturnsOffShift()) }}</span></div>
-            <div class="tiny muted">المرتجعات اللي من غير وردية مش بتظهر في تقفيل أي درج، عشان كده ليها سطر لوحده هنا.</div>
+            <div class="row between small" style="font-weight:800"><span>إجمالي كاش المرتجعات</span><span class="num">{{ money(cashReturnsInShift() + cashReturnsOffShift()) }}</span></div>
+            <div class="tiny muted">المرتجعات غير المربوطة بوردية مش بتظهر في تقفيل أي درج — بنعرضها هنا كسطر منفصل. مش معروف من أنهي وردية ولا إمتى اتصرفت.</div>
           </div>
         </div>
       </div>

@@ -13,6 +13,8 @@ const ACTION_LABELS: Record<string, string> = {
   'invoice.void': 'إلغاء فاتورة',
   'invoice.unvoid': 'تراجع عن إلغاء',
   'return': 'مرتجع',
+  'return.test': 'تعليم أثر فحص (مرتجع)',
+  'stock.test': 'تعليم أثر فحص (تسوية)',
   'shift.open': 'فتح وردية',
   'shift.close': 'تقفيل وردية',
   'customer.pay': 'تحصيل من عميل',

@@ -2054,6 +2054,55 @@ export class Db {
   }
 
   /**
+   * تعليم عملية كأثر فحص (أو إلغاء التعليم) — للمدير بس، وكل تعليم بيتسجل في السجل بمين وامتى.
+   * الهدف إن عملية تجريبية تبان في التقارير منفصلة بدل ما تتشال أو تتعدل بصمت.
+   */
+  async markTestEffect(input: {
+    kind: 'return' | 'stocktake';
+    id: string;
+    test: boolean;
+    userName: string;
+    userId: string;
+  }): Promise<void> {
+    if (!this.canReadCost) throw new Error('تعليم أثر الفحص للمدير بس');
+    if (!input.userId) throw new Error('مفيش مستخدم مسجّل');
+    const st = this.state();
+    const test = !!input.test;
+
+    if (input.kind === 'return') {
+      const r = st.returns.find(x => x.id === input.id);
+      if (!r) throw new Error('المرتجع غير موجود');
+      if (!!r.test === test) throw new Error(test ? 'المرتجع معلّم أثر فحص بالفعل' : 'المرتجع مش معلّم أثر فحص');
+      const details = test
+        ? `تعليم مرتجع ${r.total} (${r.id}) كأثر فحص — ${r.reason}`
+        : `إلغاء تعليم أثر الفحص عن مرتجع ${r.total} (${r.id}) — ${r.reason}`;
+      const aud = this.makeAudit('return.test', 'return', r.invoiceNo || r.id, details, input.userName, input.userId, r.total);
+      const saved = await this.commit({
+        ...st,
+        returns: st.returns.map(x => x.id === r.id ? { ...x, test: test || undefined } : x),
+        audit: [aud, ...st.audit],
+      });
+      if (!saved) throw new Error('التعليم ما اتسجلش على السيرفر — مفيش حاجة اتغيرت');
+      return;
+    }
+
+    const doc = st.stocktakes.find(x => x.id === input.id);
+    if (!doc) throw new Error('التسوية غير موجودة');
+    if (!!doc.test === test) throw new Error(test ? 'التسوية معلّمة أثر فحص بالفعل' : 'التسوية مش معلّمة أثر فحص');
+    const value = round2(doc.lines.reduce((a, l) => a + Math.abs(l.cost || 0), 0));
+    const details = test
+      ? `تعليم تسوية مخزون بقيمة ${value} (${doc.id}) كأثر فحص — ${doc.note || 'بدون سبب'}`
+      : `إلغاء تعليم أثر الفحص عن تسوية مخزون بقيمة ${value} (${doc.id}) — ${doc.note || 'بدون سبب'}`;
+    const aud = this.makeAudit('stock.test', 'stock', doc.note || doc.id, details, input.userName, input.userId, value);
+    const saved = await this.commit({
+      ...st,
+      stocktakes: st.stocktakes.map(x => x.id === doc.id ? { ...x, test: test || undefined } : x),
+      audit: [aud, ...st.audit],
+    });
+    if (!saved) throw new Error('التعليم ما اتسجلش على السيرفر — مفيش حاجة اتغيرت');
+  }
+
+  /**
    * مراجعة سطر محجوز: المدير يقرر يدخّله المخزون على تشغيلة مؤكدة، أو إنه ما يدخلش.
    * القرار بيتسجل في السجل بمبلغه، والمخزون ما بيتغيرش غير بقرار صريح بتشغيلة صلاحيتها صحيحة.
    */

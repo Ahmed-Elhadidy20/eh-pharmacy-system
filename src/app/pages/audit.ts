@@ -86,7 +86,7 @@ const ACTION_LABELS: Record<string, string> = {
                 <tr>
                   <td class="tiny muted nowrap">{{ when(r.at) }}</td>
                   <td><span class="badge" [class.danger]="r.action === 'invoice.void'">{{ label(r.action) }}</span></td>
-                  <td class="tiny">{{ r.userName }}</td>
+                  <td class="tiny">{{ r.userName }}@if (r.actor === 'assistant') { <span class="badge warn" style="margin-inline-start:6px">المساعد</span> }</td>
                   <td class="tiny num">{{ r.entityRef }}</td>
                   <td class="small">{{ r.details }}</td>
                   <td class="num">{{ r.amount === undefined ? '—' : moneyShort(r.amount) }}</td>

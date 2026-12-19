@@ -2065,6 +2065,8 @@ export class Db {
     test: boolean;
     userName: string;
     userId: string;
+    /** مين اللي نفّذ: شخص من الواجهة (الافتراضي) أو المساعد بكود مباشر */
+    actor?: 'user' | 'assistant';
   }): Promise<void> {
     if (!this.canManageTestEffect) throw new Error('تعليم أثر الفحص للمدير بس');
     if (!input.userId) throw new Error('مفيش مستخدم مسجّل');
@@ -2078,7 +2080,7 @@ export class Db {
       const details = test
         ? `تعليم مرتجع ${r.total} (${r.id}) كأثر فحص — ${r.reason}`
         : `إلغاء تعليم أثر الفحص عن مرتجع ${r.total} (${r.id}) — ${r.reason}`;
-      const aud = this.makeAudit('return.test', 'return', r.invoiceNo || r.id, details, input.userName, input.userId, r.total);
+      const aud = this.makeAudit('return.test', 'return', r.invoiceNo || r.id, details, input.userName, input.userId, r.total, input.actor ?? 'user');
       const saved = await this.commit({
         ...st,
         returns: st.returns.map(x => x.id === r.id ? { ...x, test: test || undefined } : x),
@@ -2095,7 +2097,7 @@ export class Db {
     const details = test
       ? `تعليم تسوية مخزون بقيمة ${value} (${doc.id}) كأثر فحص — ${doc.note || 'بدون سبب'}`
       : `إلغاء تعليم أثر الفحص عن تسوية مخزون بقيمة ${value} (${doc.id}) — ${doc.note || 'بدون سبب'}`;
-    const aud = this.makeAudit('stock.test', 'stock', doc.note || doc.id, details, input.userName, input.userId, value);
+    const aud = this.makeAudit('stock.test', 'stock', doc.note || doc.id, details, input.userName, input.userId, value, input.actor ?? 'user');
     const saved = await this.commit({
       ...st,
       stocktakes: st.stocktakes.map(x => x.id === doc.id ? { ...x, test: test || undefined } : x),
@@ -2218,7 +2220,7 @@ export class Db {
   }
 
   // ---------- سجل الحركات ----------
-  private makeAudit(action: string, entity: string, entityRef: string, details: string, userName: string, userId: string, amount?: number): AuditEntry {
+  private makeAudit(action: string, entity: string, entityRef: string, details: string, userName: string, userId: string, amount?: number, actor?: AuditEntry['actor']): AuditEntry {
     return {
       id: uid('aud-'),
       at: new Date().toISOString(),
@@ -2226,6 +2228,7 @@ export class Db {
       userName: userName || '—',
       action, entity, entityRef, details,
       amount: amount === undefined ? undefined : round2(amount),
+      actor,
     };
   }
 

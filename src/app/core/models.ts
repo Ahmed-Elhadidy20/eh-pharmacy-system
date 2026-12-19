@@ -258,6 +258,8 @@ export interface AuditEntry {
   entityRef: string;
   details: string;
   amount?: number;
+  /** مين اللي نفّذ الكتابة فعليًا: شخص بيده من الواجهة، أو المساعد بكود مباشر */
+  actor?: 'user' | 'assistant';
 }
 
 export interface BackupMeta {

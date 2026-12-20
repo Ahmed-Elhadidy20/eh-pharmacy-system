@@ -1733,7 +1733,11 @@ export class Db {
   /** جرد فعلي أو تسوية: يضبط رصيد المخزون على المعدود ويسجّل الفرق بالتفصيل */
   applyStocktake(
     lines: Array<{ itemId: string; countedQty: number }>,
-    opts: { note?: string; userName: string; userId?: string; type?: 'count' | 'writeoff' | 'adjust'; shiftId?: string; test?: boolean },
+    opts: {
+      note?: string; userName: string; userId?: string; type?: 'count' | 'writeoff' | 'adjust'; shiftId?: string; test?: boolean;
+      /** اختيار صريح لتشغيلة الفرق الموجب: تشغيلة موجودة، أو تشغيلة جديدة بصلاحية حقيقية */
+      positive?: Record<string, { batchId?: string; newBatch?: { batchNo?: string; expiry?: string } }>;
+    },
   ): Stocktake {
     const st = this.state();
     const batches = st.batches.map(b => ({ ...b }));
@@ -1745,45 +1749,129 @@ export class Db {
       const systemQty = round2(mine.reduce((a, b) => a + Math.max(0, b.qty), 0));
       const counted = round2(Math.max(0, Number(l.countedQty) || 0));
       const diff = round2(counted - systemQty);
+      const touched: Array<{ batchId: string; qty: number }> = [];
+      let pending = false;
+      let chosenBatchId: string | undefined;
       if (diff < 0) {
+        // خصم: بنخصم من التشغيلات الحقيقية بالترتيب (الأقرب انتهاءً) ونسجّل اللي اتخصم منها
         let left = -diff;
-        const pool = mine.filter(b => b.qty > 0).sort((a, b) => a.expiry.localeCompare(b.expiry)); // FEFO
+        const pool = mine.filter(b => b.qty > 0).sort((a, b) => a.expiry.localeCompare(b.expiry));
         for (const b of pool) {
           if (left <= 0) break;
           const take = Math.min(left, b.qty);
           b.qty = round2(b.qty - take);
           left = round2(left - take);
+          touched.push({ batchId: b.id, qty: take });
         }
       } else if (diff > 0) {
-        const target = mine.filter(b => daysUntil(b.expiry) >= 0).sort((a, b) => a.expiry.localeCompare(b.expiry))[0];
-        if (target) target.qty = round2(target.qty + diff);
-        else batches.push({
-          id: uid('b-'), itemId: item.id, batchNo: 'ADJ-' + ymd(new Date()),
-          expiry: ymd(addDays(new Date(), 365)), qty: diff, buyPrice: item.buyPrice,
-          createdAt: new Date().toISOString(),
-        });
+        // زيادة: ممنوع نخمّن تشغيلة أو صلاحية. لازم اختيار صريح، وإلا السطر يستنى قرار
+        const pick = opts.positive?.[item.id];
+        const target = pick?.batchId ? batches.find(b => b.id === pick.batchId && b.itemId === item.id) : undefined;
+        const expiry = (pick?.newBatch?.expiry ?? '').trim();
+        if (target && /^\d{4}-\d{2}-\d{2}$/.test((target.expiry || '').trim())) {
+          target.qty = round2(target.qty + diff);
+          chosenBatchId = target.id;
+        } else if (!pick?.batchId && /^\d{4}-\d{2}-\d{2}$/.test(expiry)) {
+          const created = {
+            id: uid('b-'), itemId: item.id,
+            batchNo: (pick?.newBatch?.batchNo ?? '').trim() || ('ADJ-' + ymd(new Date())),
+            expiry, qty: diff, buyPrice: item.buyPrice, createdAt: new Date().toISOString(),
+          };
+          batches.push(created);
+          chosenBatchId = created.id;
+        } else {
+          pending = true; // مفيش دليل → منطقة مراجعة، والمخزون ما بيتغيرش
+        }
       }
       out.push({
         itemId: item.id, name: item.tradeName,
         unit: (item.unitsPerBox ?? 1) > 1 ? (item.smallUnit || 'وحدة') : item.unit,
         systemQty, countedQty: counted, diff, cost: round2(diff * item.buyPrice),
+        ...(pending ? { pending: true } : {}),
+        ...(chosenBatchId ? { batchId: chosenBatchId } : {}),
+        ...(touched.length ? { touched } : {}),
       });
     }
     const changed = out.filter(l => l.diff !== 0);
     if (!changed.length) throw new Error('مفيش أي فرق — كل الكميات مطابقة للنظام');
+    const pendingLines = changed.filter(l => l.pending);
     const doc: Stocktake = {
       id: uid('stk-'), createdAt: new Date().toISOString(), type: opts.type ?? 'count',
       note: (opts.note ?? '').trim(), lines: out, userName: opts.userName,
       userId: opts.userId ?? '', shiftId: opts.shiftId, test: opts.test || undefined,
+      ...(pendingLines.length ? { pendingCount: pendingLines.length } : {}),
     };
     const value = round2(changed.reduce((a, l) => a + Math.abs(l.cost), 0));
     const label = doc.type === 'writeoff' ? 'تسوية مخزون' : 'جرد';
     const aud = this.makeAudit(
       doc.type === 'writeoff' ? 'stock.writeoff' : 'stock.count', 'stock', 'جرد المخزون',
-      `${label}: ${changed.length} صنف بفرق${doc.note ? ' — ' + doc.note : ''}${doc.test ? ' — أثر فحص' : ''}`, opts.userName, opts.userId ?? '', value,
+      `${label}: ${changed.length} صنف بفرق${doc.note ? ' — ' + doc.note : ''}${doc.test ? ' — أثر فحص' : ''}${pendingLines.length ? ` — ${pendingLines.length} صنف مستني قرار تشغيلة (ما دخلوش المخزون)` : ''}`, opts.userName, opts.userId ?? '', value,
     );
     this.commit({ ...st, batches, stocktakes: [doc, ...st.stocktakes], audit: [aud, ...st.audit] });
     return doc;
+  }
+
+  /**
+   * قرار على سطر جرد مستني: المدير يختار تشغيلة موجودة بصلاحية مؤكدة، أو تشغيلة جديدة بصلاحية حقيقية،
+   * أو يرفض إدخال الكمية. القرار بيتسجل في السجل بمين اختار إيه وامتى.
+   */
+  async resolveStocktakeLine(
+    stocktakeId: string, itemId: string,
+    decision: { action: 'stock'; batchId?: string; newBatch?: { batchNo?: string; expiry?: string } } | { action: 'reject' },
+    userName: string, userId: string,
+  ): Promise<Stocktake> {
+    if (!this.writable || !userId) throw new Error('الحساب ده مش مسموح له يراجع الجرد');
+    const st = this.state();
+    const doc = st.stocktakes.find(x => x.id === stocktakeId);
+    if (!doc) throw new Error('الجرد غير موجود');
+    const idx = doc.lines.findIndex(l => l.itemId === itemId && l.pending);
+    if (idx < 0) throw new Error('السطر ده مش مستني قرار');
+    const line = doc.lines[idx];
+    const batches = st.batches.map(b => ({ ...b }));
+    let aud: AuditEntry;
+    let chosenBatchId: string | undefined;
+
+    if (decision.action === 'stock') {
+      const target = decision.batchId ? batches.find(b => b.id === decision.batchId && b.itemId === itemId) : undefined;
+      const expiry = (decision.newBatch?.expiry ?? '').trim();
+      if (target) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test((target.expiry || '').trim())) throw new Error('التشغيلة دي صلاحيتها مش مؤكدة — ما ينفعش تدخل المخزون');
+        target.qty = round2(target.qty + line.diff);
+        chosenBatchId = target.id;
+        aud = this.makeAudit('stock.pending.stock', 'stock', line.name,
+          `مراجعة جرد: ${line.diff} × ${line.name} دخلت المخزون على تشغيلة ${target.batchNo} (صلاحية ${target.expiry})`,
+          userName, userId, Math.abs(line.cost));
+      } else if (/^\d{4}-\d{2}-\d{2}$/.test(expiry)) {
+        const created = {
+          id: uid('b-'), itemId, batchNo: (decision.newBatch?.batchNo ?? '').trim() || ('ADJ-' + ymd(new Date())),
+          expiry, qty: line.diff, buyPrice: this.item(itemId)?.buyPrice ?? 0, createdAt: new Date().toISOString(),
+        };
+        batches.push(created);
+        chosenBatchId = created.id;
+        aud = this.makeAudit('stock.pending.stock', 'stock', line.name,
+          `مراجعة جرد: ${line.diff} × ${line.name} دخلت المخزون على تشغيلة جديدة ${created.batchNo} (صلاحية ${expiry})`,
+          userName, userId, Math.abs(line.cost));
+      } else {
+        throw new Error('اختار تشغيلة موجودة أو اكتب صلاحية حقيقية للتشغيلة الجديدة');
+      }
+    } else {
+      aud = this.makeAudit('stock.pending.reject', 'stock', line.name,
+        `مراجعة جرد: ${line.diff} × ${line.name} ما دخلتش المخزون — مفيش تشغيلة مؤكدة`, userName, userId, 0);
+    }
+
+    const lines = doc.lines.map((l, i) => i === idx
+      ? { ...l, pending: undefined, ...(chosenBatchId ? { batchId: chosenBatchId } : {}) }
+      : l);
+    const pendingCount = lines.filter(l => l.pending).length;
+    const updated: Stocktake = { ...doc, lines, ...(pendingCount ? { pendingCount } : { pendingCount: undefined }) };
+    const saved = await this.commit({
+      ...st,
+      batches,
+      stocktakes: st.stocktakes.map(x => x.id === stocktakeId ? updated : x),
+      audit: [aud, ...st.audit],
+    });
+    if (!saved) throw new Error('القرار ما اتسجلش على السيرفر — مفيش حاجة اتغيرت');
+    return updated;
   }
 
   /** تسوية تالف/منتهي: تخصم كمية بسبب واضح */
@@ -1893,24 +1981,14 @@ export class Db {
       if (prev >= sold) throw new Error(`«${name}» اترجع بالكامل من الفاتورة دي، مفيش كمية متبقية`);
       if (rl.qty + prev > sold) throw new Error(`الكمية المتاحة للمرتجع من «${name}» هي ${sold - prev} فقط (اتباع ${sold} واترجع ${prev})`);
       const line = sale.lines.find(l => l.itemId === rl.itemId)!;
-      // إرجاع الكمية لنفس الدفعة إن وُجدت
-      let batch = batches.find(b => b.id === line.batchId);
-      if (!batch) {
-        batch = {
-          id: uid('b-'),
-          itemId: rl.itemId,
-          batchNo: 'RET-' + sale.invoiceNo,
-          expiry: ymd(addDays(new Date(), 365)),
-          qty: 0,
-          // الكاشير ممنوع يكتب تكلفة: الدفعة البديلة بتتفتح بتكلفة صفر لو مش مسموح له يشوف التكلفة
-          buyPrice: this.canReadPurchases ? line.cost : 0,
-          createdAt: new Date().toISOString(),
-        };
-        batches.push(batch);
-      }
+      // إرجاع الكمية لنفس الدفعة اللي اتباعت منها — لو مش موجودة أو صلاحيتها مش مؤكدة، السطر يروح المراجعة
+      // (ممنوع نفتح تشغيلة جديدة بصلاحية مخترعة)
+      const batch = batches.find(b => b.id === line.batchId);
+      const batchExpiryOk = !!batch && /^\d{4}-\d{2}-\d{2}$/.test((batch.expiry || '').trim());
       const perBoxR = Math.max(1, this.item(rl.itemId)?.unitsPerBox ?? 1);
       const stockQty = round2(rl.qty * (line.unit === 'unit' ? 1 : perBoxR));
-      batch.qty = round2(batch.qty + stockQty);
+      const holding = !batch || !batchExpiryOk;
+      if (!holding && batch) batch.qty = round2(batch.qty + stockQty);
       const nowItem = this.item(rl.itemId);
       const refund = this.refundForLine(sale, rl.itemId, prev, rl.qty);
       // تكلفة الوحدة المرتجعة: من سطر الفاتورة (أو من الأرشيف لو التكلفة منفصلة)
@@ -1918,12 +1996,13 @@ export class Db {
       return {
         itemId: rl.itemId,
         name: line.name,
-        batchId: batch.id,
+        batchId: batch?.id ?? null,
         qty: rl.qty,
         price: line.netTotal === undefined ? (line.price * (sale.subtotal ? sale.total / sale.subtotal : 0)) : line.netTotal / line.qty,
         total: refund,
         currentPrice: nowItem ? nowItem.sellPrice : undefined,
         cost: soldCost === null ? undefined : round2(soldCost),
+        holding,
       };
     });
 
@@ -1941,6 +2020,7 @@ export class Db {
       refundMethod: opts?.refundMethod ?? 'cash',
       note: (opts?.note ?? '').trim() || undefined,
       test: opts?.test || undefined,
+      holdingTotal: round2(lines.filter(l => l.holding).reduce((a, l) => a + (l.total ?? 0), 0)) || undefined,
     };
 
     if (round2(sale.returnedTotal + total) > sale.total) throw new Error('قيمة المرتجعات تتجاوز صافي الفاتورة بعد الخصم');
@@ -1950,7 +2030,7 @@ export class Db {
       : s);
 
     const aud = this.makeAudit('return', 'invoice', sale.invoiceNo,
-      `مرتجع ${total} من فاتورة ${sale.invoiceNo} — ${doc.reason}${doc.test ? ' — أثر فحص' : ''}`, userName, opts?.userId ?? '', total);
+      `مرتجع ${total} من فاتورة ${sale.invoiceNo} — ${doc.reason}${doc.test ? ' — أثر فحص' : ''}${lines.some(l => l.holding) ? ' — فيه سطور محتاجة مراجعة (تشغيلة/صلاحية غير مؤكدة)' : ''}`, userName, opts?.userId ?? '', total);
     const saved = await this.commit({ ...st, batches, returns: [doc, ...st.returns], sales, audit: [aud, ...st.audit] });
     if (!saved) throw new Error('المرتجع ما اتسجلش على السيرفر — مفيش حاجة اتسجلت. راجع الاتصال وحاول تاني.');
     return doc;

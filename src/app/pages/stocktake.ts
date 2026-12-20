@@ -43,7 +43,7 @@ import { Toast } from '../core/toast';
           <div class="table-wrap" style="margin-top:10px">
             <table class="count-table">
               <thead>
-                <tr><th>الصنف</th><th>رصيد النظام</th><th>المعدود فعليًا</th><th>الفرق</th></tr>
+                <tr><th>الصنف</th><th>رصيد النظام</th><th>المعدود فعليًا</th><th>الفرق</th><th>تشغيلة الزيادة</th></tr>
               </thead>
               <tbody>
                 @for (i of filtered(); track i.id) {
@@ -64,9 +64,27 @@ import { Toast } from '../core/toast';
                         </span>
                       } @else { <span class="muted tiny">—</span> }
                     </td>
+                    <td data-l="تشغيلة الزيادة">
+                      @if (diffOf(i)! > 0) {
+                        <select class="num" style="width:100%;max-width:190px" [ngModel]="posPick()[i.id]?.batchId ?? ''" (ngModelChange)="setPosBatch(i.id, $event)">
+                          <option value="">— اختر تشغيلة —</option>
+                          @for (b of posBatches(i.id); track b.id) {
+                            <option [value]="b.id">{{ b.batchNo }} — {{ b.expiry }}</option>
+                          }
+                          <option value="__new">تشغيلة جديدة (اكتب صلاحيتها)</option>
+                        </select>
+                        @if (posPick()[i.id]?.batchId === '__new') {
+                          <div class="row" style="gap:6px;margin-top:6px">
+                            <input style="width:110px" [ngModel]="posPick()[i.id]?.batchNo ?? ''" (ngModelChange)="setPosBatchNo(i.id, $event)" placeholder="رقم التشغيلة">
+                            <input type="date" style="width:140px" [ngModel]="posPick()[i.id]?.expiry ?? ''" (ngModelChange)="setPosExpiry(i.id, $event)">
+                          </div>
+                        }
+                        @if (!posPick()[i.id]?.batchId) { <div class="tiny" style="color:#b45309;margin-top:4px">من غير اختيار، الكمية تروح المراجعة ومش هتدخل المخزون</div> }
+                      } @else { <span class="muted tiny">—</span> }
+                    </td>
                   </tr>
                 } @empty {
-                  <tr><td colspan="4" class="muted">مفيش أصناف مطابقة</td></tr>
+                  <tr><td colspan="5" class="muted">مفيش أصناف مطابقة</td></tr>
                 }
               </tbody>
             </table>
@@ -142,6 +160,7 @@ import { Toast } from '../core/toast';
                 </div>
                 <div class="tiny muted num">
                   بفرق {{ changedLines(d) }} صنف · قيمة {{ money(valueOf(d)) }}
+                  @if (d.pendingCount) { <span class="badge warn" style="margin-inline-start:6px">{{ d.pendingCount }} مستني قرار</span> }
                   @if (auth.role() === 'admin') {
                     <button class="btn ghost sm" style="margin-inline-start:8px" [disabled]="!!testBusy()" (click)="toggleTest(d.id, !d.test)">
                       {{ d.test ? 'إلغاء أثر الفحص' : 'علّم أثر فحص' }}
@@ -149,6 +168,19 @@ import { Toast } from '../core/toast';
                   }
                 </div>
               </div>
+              @for (l of pendingLines(d); track l.itemId) {
+                <div class="row wrap" style="gap:8px;margin-top:8px;padding:8px;border:1px dashed #f59e0b;border-radius:10px">
+                  <div class="small grow" style="min-width:180px">
+                    <b>{{ l.name }}</b> — زيادة {{ l.diff }} {{ l.unit }} مستنية قرار
+                  </div>
+                  <select class="num" style="width:190px" [ngModel]="pendPick()[d.id + ':' + l.itemId] ?? ''" (ngModelChange)="setPendPick(d.id, l.itemId, $event)">
+                    <option value="">— اختر تشغيلة —</option>
+                    @for (b of posBatches(l.itemId); track b.id) { <option [value]="b.id">{{ b.batchNo }} — {{ b.expiry }}</option> }
+                  </select>
+                  <button class="btn sm" [disabled]="!pendPick()[d.id + ':' + l.itemId] || !!testBusy()" (click)="resolvePending(d.id, l.itemId, 'stock')">اعتماد على التشغيلة</button>
+                  <button class="btn ghost sm" [disabled]="!!testBusy()" (click)="resolvePending(d.id, l.itemId, 'reject')">رفض الإدخال</button>
+                </div>
+              }
             </div>
           } @empty {
             <div class="empty"><span class="big">📋</span> مفيش جرد أو تسويات مسجلة</div>
@@ -218,7 +250,21 @@ export class StocktakePage {
     return this.items().filter(i => { const d = this.diffOf(i); return d !== null && d !== 0; }).length;
   }
 
-  clearCounted() { this.counted.set({}); }
+  posPick = signal<Record<string, { batchId?: string; batchNo?: string; expiry?: string }>>({});
+  posBatches(itemId: string) {
+    return this.db.batchesOf(itemId).filter(b => /^\d{4}-\d{2}-\d{2}$/.test((b.expiry || '').trim()));
+  }
+  setPosBatch(itemId: string, batchId: string) {
+    this.posPick.update(m => ({ ...m, [itemId]: { ...(m[itemId] ?? {}), batchId } }));
+  }
+  setPosBatchNo(itemId: string, batchNo: string) {
+    this.posPick.update(m => ({ ...m, [itemId]: { ...(m[itemId] ?? {}), batchNo } }));
+  }
+  setPosExpiry(itemId: string, expiry: string) {
+    this.posPick.update(m => ({ ...m, [itemId]: { ...(m[itemId] ?? {}), expiry } }));
+  }
+
+  clearCounted() { this.counted.set({}); this.posPick.set({}); }
 
   async submitCount() {
     const lines = Object.entries(this.counted())
@@ -227,16 +273,51 @@ export class StocktakePage {
     if (!lines.length) return;
     this.saving.set(true);
     try {
+      const positive: Record<string, { batchId?: string; newBatch?: { batchNo?: string; expiry?: string } }> = {};
+      for (const l of lines) {
+        const p = this.posPick()[l.itemId];
+        if (!p?.batchId) continue;
+        if (p.batchId === '__new') positive[l.itemId] = { newBatch: { batchNo: p.batchNo, expiry: p.expiry } };
+        else positive[l.itemId] = { batchId: p.batchId };
+      }
       const doc = this.db.applyStocktake(lines, {
-        note: this.note, userName: this.auth.user()?.name ?? '—', userId: this.auth.user()?.id,
+        note: this.note, userName: this.auth.user()?.name ?? '—', userId: this.auth.user()?.id, positive,
       });
-      this.toast.show(`اتعتمد الجرد — ${doc.lines.filter(l => l.diff !== 0).length} صنف اتظبط`, 'ok');
+      const pending = doc.pendingCount ?? 0;
+      this.toast.show(pending
+        ? `اتعتمد الجرد — ${doc.lines.filter(l => l.diff !== 0).length} صنف، و${pending} صنف مستني قرار تشغيلة (ما دخلوش المخزون)`
+        : `اتعتمد الجرد — ${doc.lines.filter(l => l.diff !== 0).length} صنف اتظبط`, pending ? 'err' : 'ok');
       this.counted.set({});
+      this.posPick.set({});
       this.note = '';
     } catch (e) {
       this.toast.show((e as Error).message, 'err');
     } finally {
       this.saving.set(false);
+    }
+  }
+
+  pendPick = signal<Record<string, string>>({});
+  pendingLines(d: { lines: Array<{ itemId: string; name: string; unit: string; diff: number; pending?: boolean }> }) {
+    return d.lines.filter(l => l.pending);
+  }
+  setPendPick(stocktakeId: string, itemId: string, batchId: string) {
+    this.pendPick.update(m => ({ ...m, [stocktakeId + ':' + itemId]: batchId }));
+  }
+  async resolvePending(stocktakeId: string, itemId: string, action: 'stock' | 'reject') {
+    const u = this.auth.user();
+    if (!u || this.testBusy()) return;
+    const batchId = this.pendPick()[stocktakeId + ':' + itemId] ?? '';
+    this.testBusy.set(stocktakeId + itemId);
+    try {
+      await this.db.resolveStocktakeLine(stocktakeId, itemId,
+        action === 'stock' ? { action: 'stock', batchId } : { action: 'reject' },
+        u.name, u.id);
+      this.toast.show(action === 'stock' ? 'دخلت المخزون على التشغيلة المختارة — اتسجل في السجل' : 'اترفض الإدخال — اتسجل في السجل', 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.testBusy.set('');
     }
   }
 

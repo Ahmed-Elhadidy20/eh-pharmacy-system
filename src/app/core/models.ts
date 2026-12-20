@@ -291,6 +291,12 @@ export interface StocktakeLine {
   countedQty: number;   // المعدود فعليًا
   diff: number;         // الفرق (المعدود − النظام)
   cost: number;         // قيمة الفرق بسعر الشراء
+  /** الفرق الموجب مستني قرار: مش دخل المخزون لحد ما حد يختار تشغيلة بصلاحية مؤكدة */
+  pending?: boolean;
+  /** التشغيلة اللي اتحددت صريح لدخول الكمية (لو الفرق موجب) */
+  batchId?: string;
+  /** التشغيلات اللي اتخصم منها الفرق السالب (FEFO) — دليل على اللي حصل */
+  touched?: Array<{ batchId: string; qty: number }>;
 }
 
 export interface Stocktake {
@@ -304,6 +310,8 @@ export interface Stocktake {
   shiftId?: string;
   /** أثر فحص: تسوية تجريبية — بتتشال من إجماليات الهالك وتظهر في سطر منفصل */
   test?: boolean;
+  /** عدد السطور اللي مستنية قرار تشغيلة */
+  pendingCount?: number;
 }
 
 export interface DispensingRecord {

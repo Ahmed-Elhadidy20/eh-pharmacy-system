@@ -12,7 +12,7 @@ import { ImportRow } from './item-import';
 import { LocalEngine } from './local-engine';
 import { invoiceCost, splitInvoiceCosts, splitStockCost, type PrivateInvoiceCosts } from './private-costs';
 import { PrivateCostStore } from './private-cost-store';
-import { FirestoreBackupStore, parseFirestoreBackup } from './firestore-backup';
+import { FirestoreBackup, FirestoreBackupStore, parseFirestoreBackup } from './firestore-backup';
 
 /** اسم كل مجموعة في Firestore مقابل الحقل اللي في الحالة */
 const COLLECTIONS = {
@@ -2639,6 +2639,58 @@ export class Db {
     const invoices = rows.find(r => r.label === 'فاتورة')?.count ?? 0;
     const others = rows.reduce((a, r) => a + r.count, 0) - invoices;
     return { at: this.backups().find(b => b.id === id)?.at ?? '', lost: rows, invoices, others };
+  }
+
+  /**
+   * عدّ السجلات اللي زرار «مسح البيانات» هيمسحها — بيتعرض للمدير قبل التأكيد.
+   * ملاحظة: الزرار ده مؤقت للتجربة، ولازم يتشال قبل أول عميل حقيقي (شوف README).
+   */
+  dataCounts(): Record<string, number> {
+    const s = this.state();
+    return {
+      items: s.items.length,
+      batches: s.batches.length,
+      sales: s.sales.length,
+      returns: s.returns.length,
+      purchases: s.purchases.length,
+      suppliers: s.suppliers.length,
+      supplierPayments: s.supplierPayments.length,
+      supplierReturns: s.supplierReturns.length,
+      customers: s.customers.length,
+      customerPayments: s.customerPayments.length,
+      shifts: s.shifts.length,
+      stocktakes: s.stocktakes.length,
+    };
+  }
+
+  /**
+   * مسح البيانات التجريبية (مؤقت — يتشال قبل أول عميل حقيقي).
+   * - للمدير بس (نفس شرط القواعد على السيرفر: role == admin، والكتابة على المتجر أصلاً admin-only).
+   * - بياخد نسخة كاملة في مكان منفصل الأول، والاسترجاع بيرجع منها بالظبط (restoreBackup).
+   * - سجل التدقيق بيفضل، وبيتضاف عليه سطر المسح بعدد السجلات.
+   */
+  async wipeAllData(userName: string, userId: string): Promise<{ snapshotId: string; counts: Record<string, number>; total: number }> {
+    if (!this.canManageTestEffect) throw new Error('مسح البيانات للمدير بس');
+    if (!userId) throw new Error('مفيش مستخدم مسجّل');
+    if (!this.separateCosts) throw new Error('المسح متاح على وضع السيرفر بس');
+    const storeId = this.storeId;
+    const backups = new FirestoreBackupStore(fbDb, storeId);
+    const current = await backups.read();
+    const snapshot = await backups.save(current, userName, userId, 'نسخة قبل مسح البيانات التجريبية');
+    const counts = this.dataCounts();
+    const total = Object.values(counts).reduce((a, n) => a + n, 0);
+    if (this.storeId !== storeId || fbAuth.currentUser?.uid !== userId) throw new Error('جلسة المسح اتغيرت.');
+    const entry = this.makeAudit('data.wipe', 'backup', snapshot.id,
+      `مسح البيانات: ${total} سجل (${Object.entries(counts).map(([k, v]) => `${k}=${v}`).join('، ')}) — نسخة قبل المسح ${snapshot.id}`,
+      userName, userId);
+    // بنفضّي كل المجموعات ما عدا سجل التدقيق (التاريخ بيفضل) والإعدادات
+    const collections = Object.fromEntries(
+      Object.entries(current.collections).map(([name, rows]) => [name, name === 'audit' ? rows : []]),
+    );
+    const empty = { ...current, collections } as unknown as FirestoreBackup;
+    await backups.apply(empty, current, entry);
+    await this.loadAll();
+    return { snapshotId: snapshot.id, counts, total };
   }
 
   /** استعادة نسخة: بترجّع كل البيانات لحظة النسخة، وبتتسجل في سجل الحركات */

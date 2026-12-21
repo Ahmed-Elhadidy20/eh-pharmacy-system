@@ -152,6 +152,54 @@ import { FLAGS } from '../core/flags';
         </div>
       </div>
 
+      @if (auth.role() === 'admin') {
+        <!-- مؤقت: زرار مسح/استرجاع البيانات التجريبية — لازم يتشال قبل أول عميل حقيقي (شوف README) -->
+        <div class="card" style="border:2px dashed #f59e0b">
+          <div class="card-head">
+            <h3>البيانات التجريبية — مسح واسترجاع (مؤقت)</h3>
+            <span class="badge warn">{{ wipeTotal() }} سجل</span>
+          </div>
+          <div class="card-body stack" style="gap:12px">
+            <div class="small">
+              الزرار ده بيمسح كل بيانات المتجر (أصناف، تشغيلات، فواتير، مرتجعات، مشتريات، موردين، عملاء، ورديات، تسويات).
+              <b>سجل الحركات بيفضل</b>، وبتتاخد نسخة كاملة الأول في مكان منفصل، والاسترجاع بيرجع من النسخة دي بالظبط.
+            </div>
+            <div class="row wrap" style="gap:10px">
+              @for (c of wipeCounts(); track c.key) {
+                <span class="badge">{{ c.label }}: {{ c.count }}</span>
+              }
+            </div>
+            <div class="row wrap" style="gap:10px;align-items:end">
+              <div class="field" style="min-width:220px">
+                <label class="tiny">اكتب كلمة «امسح» للتأكيد</label>
+                <input [(ngModel)]="wipeWord" placeholder="امسح">
+              </div>
+              <button class="btn danger" [disabled]="wipeWord.trim() !== 'امسح' || busy() || !wipeTotal()" (click)="wipeData()">
+                مسح البيانات ({{ wipeTotal() }} سجل)
+              </button>
+            </div>
+            @if (wipeSnapshots().length) {
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>النسخة</th><th>التاريخ</th><th>بواسطة</th><th>السبب</th><th></th></tr></thead>
+                  <tbody>
+                    @for (b of wipeSnapshots(); track b.id) {
+                      <tr>
+                        <td class="tiny num">{{ b.id }}</td>
+                        <td class="tiny">{{ when(b.at) }}</td>
+                        <td class="tiny">{{ b.by }}</td>
+                        <td class="tiny">{{ b.reason }}</td>
+                        <td><button class="btn ghost xs" [disabled]="busy()" (click)="restoreSnapshot(b.id)">استرجاع</button></td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            }
+          </div>
+        </div>
+      }
+
       <div class="card">
         <div class="card-head">
           <h3>نسخة احتياطية على جهازك</h3>
@@ -457,6 +505,51 @@ export class SettingsPage {
   device = inject(DeviceBackup);
   auth = inject(Auth);
   private toast = inject(Toast);
+
+  // مؤقت: بيانات المسح/الاسترجاع — يتشال مع الزرار قبل أول عميل حقيقي
+  wipeWord = '';
+  wipeCounts = computed(() => {
+    const c = this.db.dataCounts();
+    const labels: Record<string, string> = {
+      items: 'أصناف', batches: 'تشغيلات', sales: 'فواتير', returns: 'مرتجعات', purchases: 'مشتريات',
+      suppliers: 'موردين', supplierPayments: 'دفعات موردين', supplierReturns: 'مرتجع موردين',
+      customers: 'عملاء', customerPayments: 'تحصيل عملاء', shifts: 'ورديات', stocktakes: 'تسويات',
+    };
+    return Object.entries(c).map(([key, count]) => ({ key, label: labels[key] ?? key, count }));
+  });
+  wipeTotal = computed(() => this.wipeCounts().reduce((a, c) => a + c.count, 0));
+  wipeSnapshots = computed(() => this.backups().filter(b => (b.reason || '').includes('قبل مسح البيانات')));
+
+  async wipeData() {
+    const u = this.auth.user();
+    if (!u || this.busy()) return;
+    if (this.wipeWord.trim() !== 'امسح') { this.toast.show('اكتب «امسح» الأول', 'err'); return; }
+    const total = this.wipeTotal();
+    this.busy.set(true);
+    try {
+      const res = await this.db.wipeAllData(u.name, u.id);
+      this.wipeWord = '';
+      this.toast.show(`اتمسح ${res.total} سجل — النسخة ${res.snapshotId}`, 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async restoreSnapshot(id: string) {
+    const u = this.auth.user();
+    if (!u || this.busy()) return;
+    this.busy.set(true);
+    try {
+      await this.db.restoreBackup(id, u.name, u.id);
+      this.toast.show('اترجعت البيانات من النسخة — اتسجلت في سجل الحركات', 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.busy.set(false);
+    }
+  }
 
   role = roleLabel;
   settings = this.db.settings;

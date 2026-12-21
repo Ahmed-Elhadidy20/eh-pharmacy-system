@@ -1,5 +1,5 @@
 import { computed, Injectable, signal } from '@angular/core';
-import { collection, doc, Firestore, getDoc, getDocs, setDoc, onSnapshot, orderBy, limit, query, runTransaction, Unsubscribe, where, writeBatch } from 'firebase/firestore';
+import { collection, deleteDoc, doc, Firestore, getDoc, getDocs, setDoc, onSnapshot, orderBy, limit, query, runTransaction, Unsubscribe, where, writeBatch } from 'firebase/firestore';
 import { fbAuth, fbDb } from './firebase';
 import { DEMO_STORE_ID, isDemoSession, readDemoSnapshot, writeDemoSnapshot } from './demo';
 import { DiscountMode, discountLimit, quoteDiscounts, refundAmount } from './discounts';
@@ -2683,13 +2683,19 @@ export class Db {
     const entry = this.makeAudit('data.wipe', 'backup', snapshot.id,
       `مسح البيانات: ${total} سجل (${Object.entries(counts).map(([k, v]) => `${k}=${v}`).join('، ')}) — نسخة قبل المسح ${snapshot.id}`,
       userName, userId);
-    // بنفضّي كل المجموعات ما عدا سجل التدقيق (التاريخ بيفضل) والإعدادات
-    const collections = Object.fromEntries(
-      Object.entries(current.collections).map(([name, rows]) => [name, name === 'audit' ? rows : []]),
-    );
-    const empty = { ...current, collections } as unknown as FirestoreBackup;
-    await backups.apply(empty, current, entry);
+    // المسح الفعلي: حذف مستندات كل مجموعة ما عدا سجل التدقيق (التاريخ بيفضل) — الإعدادات ما بتتمسحش
+    let deleted = 0;
+    for (const [name, rows] of Object.entries(current.collections)) {
+      if (name === 'audit') continue;
+      for (const row of rows) {
+        await deleteDoc(doc(fbDb, 'stores', storeId, name, String((row as { id?: string }).id ?? '')));
+        deleted++;
+      }
+    }
+    // سطر المسح في السجل — بيتكتب بعد الحذف عشان يفضل موجود
+    await setDoc(doc(fbDb, 'stores', storeId, 'audit', entry.id), entry as unknown as Record<string, unknown>);
     await this.loadAll();
+    if (deleted !== total) throw new Error(`اتمسح ${deleted} من ${total} سجل — راجع البيانات`);
     return { snapshotId: snapshot.id, counts, total };
   }
 

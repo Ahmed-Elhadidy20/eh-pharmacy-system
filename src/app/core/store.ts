@@ -1,5 +1,5 @@
 import { computed, Injectable, signal } from '@angular/core';
-import { collection, doc, Firestore, getDoc, getDocs, setDoc, onSnapshot, orderBy, limit, query, runTransaction, Unsubscribe, where, writeBatch } from 'firebase/firestore';
+import { collection, doc, Firestore, getDoc, getDocs, setDoc, onSnapshot, orderBy, limit, query, runTransaction, Timestamp, Unsubscribe, where, writeBatch } from 'firebase/firestore';
 import { fbAuth, fbDb } from './firebase';
 import { DEMO_STORE_ID, isDemoSession, readDemoSnapshot, writeDemoSnapshot } from './demo';
 import { DiscountMode, discountLimit, quoteDiscounts, refundAmount } from './discounts';
@@ -116,6 +116,27 @@ export class Db {
 
   /** الصيدلية الحالية — كل بيانات التشغيل تحت stores/{storeId}/… */
   storeId = '';
+
+  // ---------- التجربة (على مستوى المتجر) ----------
+  /** آخر يوم للتجربة (ISO) — null معناها مفيش تجربة/مفتوح */
+  readonly trialUntil = signal<string | null>(null);
+  readonly trialMode = signal<string>('');
+  readonly trialStartsOn = signal<'create' | 'first-invoice'>('create');
+  /** طول التجربة بالأيام (بيتقرأ من settings/main وقت الإنشاء) */
+  readonly trialDays = signal<number | null>(null);
+
+  /** فاضل كام يوم في التجربة (null = مفيش تجربة) */
+  readonly trialDaysLeft = computed(() => {
+    const u = this.trialUntil();
+    if (!u) return null;
+    return Math.max(0, Math.ceil((Date.parse(u) - Date.now()) / 86400000));
+  });
+
+  /** التجربة خلصت؟ (قراءة بس) */
+  readonly trialLocked = computed(() => {
+    const u = this.trialUntil();
+    return !!u && Date.parse(u) <= Date.now();
+  });
 
   // ---------- الوضع المحلي ----------
   /** المحرك: البيانات أصلها على الجهاز. null = الوضع القديم (Firestore) */
@@ -327,8 +348,16 @@ export class Db {
 
     const sSnap = await getDoc(this.storeDoc('settings', SETTINGS_DOC));
     const sData = (sSnap.exists() ? sSnap.data() : null) as
-      | { settings?: Settings; invoiceSeq?: number; seededAt?: string; version?: number; noSeed?: boolean }
+      | { settings?: Settings; invoiceSeq?: number; seededAt?: string; version?: number; noSeed?: boolean;
+          trialUntil?: unknown; trialMode?: string; trialStartsOn?: 'create' | 'first-invoice'; trialDays?: number }
       | null;
+
+    // التجربة على مستوى المتجر: trialUntil في settings/main.
+    // مفيش trialUntil = مفتوح للأبد (الديمو eh-nour). عدّى = قراءة بس.
+    this.trialUntil.set(trialIso(sData?.trialUntil));
+    this.trialMode.set(sData?.trialMode ?? '');
+    this.trialStartsOn.set(sData?.trialStartsOn ?? 'create');
+    this.trialDays.set(typeof (sData as { trialDays?: number } | null)?.trialDays === 'number' ? (sData as { trialDays: number }).trialDays : null);
 
     const fallback = buildSeed();
     this.clearPrivateCosts();
@@ -617,6 +646,8 @@ export class Db {
       return Promise.resolve(true);
     }
     if (!this.writable) return Promise.resolve(false);
+    // التجربة خلصت → مفيش كتابة خالص، حتى لو زرار فات من الواجهة (القواعد بترفض كمان)
+    if (this.trialLocked()) return Promise.resolve(false);
 
     const target = this.snapshotMaps(st);
     const ops: Array<{ path: string; data?: Record<string, unknown> }> = [];
@@ -1318,6 +1349,12 @@ export class Db {
           discountApproval.userName, discountApproval.userId, discountApproval.amount,
         )].map(entry => ({ ...entry, id: saleId + '-approval', at: discountApproval.at, invoiceId: saleId, cashierId: input.userId })) : [];
         tx.update(settingsRef, { invoiceSeq: seq + 1 });
+        // تجربة بتبدأ من أول فاتورة: أول فاتورة بتحدد آخر يوم (مرة واحدة بس)
+        if (this.trialStartsOn() === 'first-invoice' && !this.trialUntil() && this.trialDays()) {
+          const until = new Date(Date.now() + this.trialDays()! * 86400000).toISOString();
+          tx.update(settingsRef, { trialUntil: Timestamp.fromDate(new Date(until)) });
+          this.trialUntil.set(until);
+        }
         for (const { batch, ref } of changedBatches) tx.update(ref, { qty: batch.qty });
         tx.set(saleRef, JSON.parse(JSON.stringify(this.separateCosts ? { ...splitInvoiceCosts(sale).shared, costSchema:2 } : sale)));
         if (controlled.length && rx) {
@@ -2753,3 +2790,14 @@ export class Db {
 }
 
 export type { Role };
+
+
+/** trialUntil ممكن يكون Timestamp من Firestore أو نص ISO أو {seconds} — كلهم لنفس الشكل */
+function trialIso(v: unknown): string | null {
+  if (!v) return null;
+  if (typeof v === 'string') return v;
+  const anyV = v as { toDate?: () => Date; seconds?: number };
+  if (typeof anyV.toDate === 'function') return anyV.toDate().toISOString();
+  if (typeof anyV.seconds === 'number') return new Date(anyV.seconds * 1000).toISOString();
+  return null;
+}

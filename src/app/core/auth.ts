@@ -106,6 +106,8 @@ export class Auth {
     this.db.sessionReceipts.set([]);
     this.db.storeId = storeId;
     const role: Role = d.role ?? 'viewer';
+    // التجربة بتبدأ من أول دخول للمدير: أول مرة بس بتتكتب trialStartedAt + trialUntil
+    if (role === 'admin') void this.startTrialOnFirstLogin(storeId);
     this.session.set({
       id: u.uid,
       username: d.username || (u.email ?? '').split('@')[0],
@@ -166,6 +168,30 @@ export class Auth {
   }
 
   /** الأدمن ينشئ حساب جديد: مستخدم في Firebase Auth (تطبيق ثانوي) + مستند users/{uid} */
+  /**
+   * أول دخول للمدير بيدشّن التجربة: trialStartedAt + trialUntil = +trialDays.
+   * لو trialStartedAt موجود، أو المتجر مش متجرب (مفيش trialDays)، مفيش أي كتابة.
+   * لو العميل ما دخلش خالص، المتجر بيفضل مفتوح بلا حد زمني.
+   */
+  private async startTrialOnFirstLogin(storeId: string): Promise<void> {
+    try {
+      const ref = doc(fbDb, `stores/${storeId}/settings/main`);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return;
+      const d = snap.data() as { trialDays?: number; trialStartedAt?: unknown; trialUntil?: unknown; trialStartsOn?: string };
+      if (d.trialStartedAt || d.trialUntil) return;
+      if (typeof d.trialDays !== 'number' || d.trialDays <= 0) return;
+      if (d.trialStartsOn && d.trialStartsOn !== 'first-login') return;
+      const start = new Date();
+      const until = new Date(start.getTime() + d.trialDays * 86400000);
+      await setDoc(ref, { trialStartedAt: start.toISOString(), trialUntil: until.toISOString() }, { merge: true });
+      this.db.trialUntil.set(until.toISOString());
+      this.db.trialDays.set(d.trialDays);
+    } catch {
+      // مشكلة شبكة أو صلاحية: مش بنمنع الدخول — البانر هيظهر من القراءة العادية بعد كده
+    }
+  }
+
   async createUser(input: { username: string; name: string; role: Role; password: string; perms?: Perm[] }): Promise<string | null> {
     if (!this.can('users')) return 'مفيش صلاحية لإضافة المستخدمين';
     const perms = effectivePermissions(input.role, input.perms);

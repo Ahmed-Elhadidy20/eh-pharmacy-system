@@ -3,14 +3,21 @@
 ## ١) عميل تجريبي (نفس مشروع Firebase)
 
 ```bash
-node scripts/new-client.mjs --name "صيدلية الشفاء" --slug shifa --admin shifa-admin --password 'كلمة-مرور-قوية' --deploy
+node scripts/new-client.mjs --name "صيدلية الشفاء" --slug shifa --admin shifa-admin --password 'كلمة-مرور-قوية' --trial-days 14 --deploy
 ```
 
 بينفّذ:
 1. مستخدم Firebase Auth: `shifa-admin@ehpharmacy.app`
 2. `users/{uid}`: `{ username, name, role: admin, active, storeId: shifa }`
-3. `stores/shifa/settings/main`: `noSeed: true` + اسم الصيدلية → **المتجر يفضل فاضي** (من غير بيانات ديمو)
+3. `stores/shifa/settings/main`: `noSeed: true` + اسم الصيدلية + `trialDays` → **المتجر يفضل فاضي** (من غير بيانات ديمو)
 4. مشروع Cloudflare Pages جديد `eh-shifa` ونشر الباندل من `dist/eh-pharmacy/browser`
+
+### التجربة ١٤ يوم
+- العد **بيبدأ من أول دخول ناجح لمدير المتجر** (الافتراضي): المتجر بيتعمل من غير `trialUntil`، وأول ما المدير يدخل، التطبيق بيكتب `trialStartedAt` + `trialUntil = +14 يوم` مرة واحدة بس.
+- لو العميل ما دخلش خالص: المتجر مفتوح بلا حد زمني (مفيش قفل قبل أول دخول).
+- بعد `trialUntil`: النظام قراءة بس — شريط أحمر «التجربة خلصت»، أزرار الإضافة/التعديل/الحذف بتقول «فعّل الاشتراك»، والقراءة والتصدير والطباعة شغالين. البيانات ما بتتمسحش.
+- بدائل: `--trial-starts-on create` (العد من تاريخ الإنشاء) أو `--trial-starts-on first-invoice`.
+- القواعد على السيرفر بترفض الكتابة كمان لما `trialUntil` يعدّي (`trialOpen()` في `firestore.rules`)، والديمو `eh-nour` من غير `trialUntil` فما بيتقفلش أبدًا.
 
 الناتج: `https://eh-shifa.pages.dev` — الدخول باسم المستخدم `shifa-admin` وكلمة المرور اللي كتبتها.
 

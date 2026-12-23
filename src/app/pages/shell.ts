@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { Auth, type Perm } from '../core/auth';
 import { Db } from '../core/store';
@@ -24,6 +24,19 @@ interface NavItem { path: string; label: string; icon: string; roles: Role[]; pe
         <span class="txt">كل اللي بتعمله هنا بيتجرب ومش بيتحفظ — بيتشال أول ما تقفل الصفحة.</span>
         <a class="demo-link" [href]="waTrial" target="_blank" rel="noopener">اطلب حساب {{ days }} يوم</a>
         <button class="demo-exit" (click)="exitDemo()">خروج من الديمو</button>
+      </div>
+    }
+    @if (!demo() && db.trialUntil()) {
+      <div class="store-trial" [class.over]="db.trialLocked()">
+        @if (db.trialLocked()) {
+          <span class="tag">التجربة خلصت</span>
+          <span class="txt">النظام في وضع القراءة فقط — بياناتك كلها محفوظة زي ما هي. فعّل الاشتراك عشان تكمّل بيع وإضافة.</span>
+          <a class="cta" [href]="waStoreTrial" target="_blank" rel="noopener">فعّل الاشتراك</a>
+        } @else {
+          <span class="tag ok">تجربة</span>
+          <span class="txt">فاضل <b>{{ db.trialDaysLeft() }}</b> يوم في التجربة — لحد {{ trialUntilDate() }}</span>
+          <a class="cta" [href]="waStoreTrial" target="_blank" rel="noopener">كمّل الاشتراك</a>
+        }
       </div>
     }
     <div class="app">
@@ -120,6 +133,13 @@ interface NavItem { path: string; label: string; icon: string; roles: Role[]; pe
     </div>
   `,
   styles: [`
+    .store-trial{position:sticky;top:0;z-index:44;display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#ecfdf5;color:#065f46;border-bottom:1px solid #a7f3d0;padding:7px 14px;font-size:12.5px;font-weight:600}
+    .store-trial.over{background:#fef2f2;color:#991b1b;border-bottom-color:#fecaca}
+    .store-trial .tag{background:#0d9488;color:#fff;font-weight:800;padding:2px 9px;border-radius:999px;font-size:11px}
+    .store-trial.over .tag{background:#dc2626}
+    .store-trial .txt{flex:1;min-width:180px;line-height:1.5}
+    .store-trial .cta{background:#0d9488;color:#fff;font-weight:800;padding:4px 10px;border-radius:9px;white-space:nowrap}
+    .store-trial.over .cta{background:#dc2626}
     .demo-bar{position:sticky;top:0;z-index:45;display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#0f172a;color:#e2e8f0;padding:7px 14px;font-size:12px}
     .demo-bar .tag{background:#f59e0b;color:#111827;font-weight:800;padding:2px 9px;border-radius:999px;font-size:11px}
     .demo-bar .txt{flex:1;min-width:180px;line-height:1.5}
@@ -144,6 +164,34 @@ export class Shell {
   days = TRIAL_DAYS;
   waTrial = waLink(`مرحبًا أحمد، عايز حساب تجربة ${TRIAL_DAYS} يوم لنظام إدارة الصيدلية. اسم النشاط: … والمحافظة: …`);
   trialLeft = this.trial.daysLeft;
+
+  // ---- تجربة المتجر (settings/main.trialUntil) ----
+  waStoreTrial = waLink(`مرحبًا أحمد، عايز أفعّل اشتراك نظام إدارة الصيدلية بعد التجربة.`);
+  trialUntilDate = computed(() => {
+    const u = this.db.trialUntil();
+    if (!u) return '';
+    return new Intl.DateTimeFormat('ar-EG', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(u));
+  });
+
+  /**
+   * التجربة خلصت → كل أزرار الإضافة/التعديل/الحذف تتقفل برسالة.
+   * الاعتراض في مرحلة capture عشان يسبق هاندلر الزرار نفسه.
+   * القراءة والتصدير والطباعة مش بيتلمسوا.
+   */
+  private readonly lockWords = ['إضافة', 'اضافة', 'جديد', 'جديدة', 'تعديل', 'حذف', 'حفظ', 'مسح', 'دفع', 'استلام', 'تقفيل', 'ترحيل', 'مرتجع', 'بيع', 'خصم', 'تسجيل', 'تأكيد', 'تفعيل'];
+  private readonly allowWords = ['تنزيل', 'تصدير', 'طباعة', 'عرض', 'بحث', 'فلتر', 'خروج', 'كمّل', 'فعّل'];
+  private readonly onLockedClick = (e: MouseEvent) => {
+    if (!this.db.trialLocked()) return;
+    const el = (e.target as HTMLElement | null)?.closest('button, a.btn, a.side-link');
+    if (!el) return;
+    const text = (el.textContent || '').trim();
+    if (!text) return;
+    if (this.allowWords.some(w => text.includes(w))) return;
+    if (!this.lockWords.some(w => text.includes(w))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    this.toast.show('التجربة خلصت — فعّل الاشتراك عشان تعدّل أو تضيف');
+  };
 
   exitDemo() {
     clearDemoSession();
@@ -228,6 +276,9 @@ export class Shell {
   }
 
   constructor() {
+    // التجربة خلصت → اعتراض أزرار الكتابة قبل ما توصل لهاندلرها
+    document.addEventListener('click', this.onLockedClick, true);
+    inject(DestroyRef).onDestroy(() => document.removeEventListener('click', this.onLockedClick, true));
     this.router.events.subscribe(() => this.syncTitle());
     this.syncTitle();
     // وضع الديمو: مفيش نسخ ولا مزامنة ولا نسخة يومية — كل حاجة مؤقتة

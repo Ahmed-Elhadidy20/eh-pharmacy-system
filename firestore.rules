@@ -45,12 +45,20 @@ service cloud.firestore {
     }
     function stockWithoutCost(data) { return !data.keys().hasAny(['buyPrice', 'cost', 'unitCost']); }
 
+    // ---- التجربة على مستوى المتجر ----
+    // settings/main.trialUntil موجود وعدّى → المتجر قراءة بس (البيانات مش بتتمسح).
+    // مفيش trialUntil → مفتوح للأبد (الديمو eh-nour عمره ما بيتقفل).
+    function trialOpen(storeId) {
+      let p = /databases/$(database)/documents/stores/$(storeId)/settings/main;
+      return !(exists(p) && get(p).data.keys().hasAny(['trialUntil']) && request.time >= get(p).data.trialUntil);
+    }
+
     // المستخدمين: كل واحد يقرأ ملفه، ومدير الصيدلية يقرأ/يكتب مستخدمين صيدليته بس
     match /users/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid ||
         (activeUser() && myRole() == 'admin' && resource.data.storeId == myStore()));
-      allow create: if activeUser() && myRole() == 'admin' && request.resource.data.storeId == myStore();
-      allow update: if activeUser() && myRole() == 'admin' && resource.data.storeId == myStore()
+      allow create: if trialOpen(myStore()) && activeUser() && myRole() == 'admin' && request.resource.data.storeId == myStore();
+      allow update: if trialOpen(myStore()) && activeUser() && myRole() == 'admin' && resource.data.storeId == myStore()
         && request.resource.data.storeId == myStore()
         && (request.auth.uid != uid || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['active', 'deleted', 'role', 'perms']))
         && (!request.resource.data.get('deleted', false) ||
@@ -63,9 +71,9 @@ service cloud.firestore {
 
       match /items/{id} {
         allow read: if inStore(storeId);
-        allow create: if hasPerm(storeId, 'items.edit') && stockWithoutCost(request.resource.data);
-        allow update: if hasPerm(storeId, 'items.edit') && sameCostFields(request.resource.data, resource.data);
-        allow delete: if isAdminIn(storeId);
+        allow create: if trialOpen(storeId) && hasPerm(storeId, 'items.edit') && stockWithoutCost(request.resource.data);
+        allow update: if trialOpen(storeId) && hasPerm(storeId, 'items.edit') && sameCostFields(request.resource.data, resource.data);
+        allow delete: if trialOpen(storeId) && isAdminIn(storeId);
       }
       function expiryIsValid(value) {
         let part = value.split('-');
@@ -80,16 +88,17 @@ service cloud.firestore {
       }
       match /batches/{id} {
         allow read: if inStore(storeId);
-        allow create: if stockWithoutCost(request.resource.data) &&
+        allow create: if trialOpen(storeId) && stockWithoutCost(request.resource.data) &&
           (hasPerm(storeId, 'items.edit') || (canReceiveIn(storeId) && validReceivedBatch(id, request.resource.data)));
-        allow update: if sameCostFields(request.resource.data, resource.data) && (hasPerm(storeId, 'items.edit') ||
+        allow update: if trialOpen(storeId) && sameCostFields(request.resource.data, resource.data) && (hasPerm(storeId, 'items.edit') ||
           (canSellIn(storeId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty'])
             && request.resource.data.qty is number && request.resource.data.qty >= 0
             && request.resource.data.qty <= resource.data.qty));
-        allow delete: if isAdminIn(storeId);
+        allow delete: if trialOpen(storeId) && isAdminIn(storeId);
       }
       match /privateCosts/{id} {
-        allow read, create, update: if canReadCost(storeId);
+        allow read: if canReadCost(storeId);
+        allow create, update: if trialOpen(storeId) && canReadCost(storeId);
         allow delete: if false;
       }
       function discountLimit() {
@@ -118,66 +127,67 @@ service cloud.firestore {
 
       match /invoices/{id} {
         allow read: if hasPerm(storeId, 'reports') || hasPerm(storeId, 'returns');
-        allow create: if canSellIn(storeId) && request.resource.data.costSchema == 2 && validInvoiceMoney(request.resource.data) && (
+        allow create: if trialOpen(storeId) && canSellIn(storeId) && request.resource.data.costSchema == 2 && validInvoiceMoney(request.resource.data) && (
           (!requiresDiscountApproval(request.resource.data)
             && !('discountApproval' in request.resource.data)
             && (request.resource.data.userId == request.auth.uid || isAdminIn(storeId))) ||
           (isAdminIn(storeId) && 'discountApproval' in request.resource.data && validApproval(id, request.resource.data))
         );
-        allow update: if (isAdminIn(storeId) && request.resource.data.costSchema == 2) ||
-          (hasPerm(storeId, 'returns') && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedTotal']));
-        allow delete: if isAdminIn(storeId);
+        allow update: if trialOpen(storeId) && ((isAdminIn(storeId) && request.resource.data.costSchema == 2) ||
+          (hasPerm(storeId, 'returns') && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedTotal'])));
+        allow delete: if trialOpen(storeId) && isAdminIn(storeId);
       }
       match /returns/{id} {
         allow read: if hasPerm(storeId, 'reports') || hasPerm(storeId, 'returns');
         // تعليم «أثر فحص» بيمنع العملية من إجماليات التقارير — للمدير بس، حتى وقت الإنشاء
-        allow create: if hasPerm(storeId, 'returns') && (notTestFlag(request.resource.data) || isAdminIn(storeId));
-        allow update, delete: if isAdminIn(storeId);
+        allow create: if trialOpen(storeId) && hasPerm(storeId, 'returns') && (notTestFlag(request.resource.data) || isAdminIn(storeId));
+        allow update, delete: if trialOpen(storeId) && isAdminIn(storeId);
       }
       match /suppliers/{id} {
         allow read: if inStore(storeId);
-        allow create, update: if canOperateIn(storeId);
-        allow delete: if isAdminIn(storeId);
+        allow create, update: if trialOpen(storeId) && canOperateIn(storeId);
+        allow delete: if trialOpen(storeId) && isAdminIn(storeId);
       }
       match /purchases/{id} {
-        allow read, create, update: if isAdminIn(storeId);
-        allow delete: if isAdminIn(storeId);
+        allow read: if isAdminIn(storeId);
+        allow create, update: if trialOpen(storeId) && isAdminIn(storeId);
+        allow delete: if trialOpen(storeId) && isAdminIn(storeId);
       }
       match /customers/{id} {
         allow read: if inStore(storeId);
-        allow create, update: if canOperateIn(storeId);
-        allow delete: if isAdminIn(storeId);
+        allow create, update: if trialOpen(storeId) && canOperateIn(storeId);
+        allow delete: if trialOpen(storeId) && isAdminIn(storeId);
       }
       match /customerPayments/{id} {
         allow read: if inStore(storeId);
-        allow create: if canOperateIn(storeId);
-        allow update, delete: if isAdminIn(storeId);
+        allow create: if trialOpen(storeId) && canOperateIn(storeId);
+        allow update, delete: if trialOpen(storeId) && isAdminIn(storeId);
       }
       match /shifts/{id} {
         allow read: if hasPerm(storeId, 'shifts');
-        allow create: if hasPerm(storeId, 'shifts');
-        allow update: if isAdminIn(storeId) ||
-          (hasPerm(storeId, 'shifts') && resource.data.userId == request.auth.uid);
-        allow delete: if isAdminIn(storeId);
+        allow create: if trialOpen(storeId) && hasPerm(storeId, 'shifts');
+        allow update: if trialOpen(storeId) && (isAdminIn(storeId) ||
+          (hasPerm(storeId, 'shifts') && resource.data.userId == request.auth.uid));
+        allow delete: if trialOpen(storeId) && isAdminIn(storeId);
       }
       match /supplierPayments/{id} {
         allow read: if canReadCost(storeId);
-        allow create: if canOperateIn(storeId);
-        allow update, delete: if isAdminIn(storeId);
+        allow create: if trialOpen(storeId) && canOperateIn(storeId);
+        allow update, delete: if trialOpen(storeId) && isAdminIn(storeId);
       }
       match /supplierReturns/{id} {
         allow read: if canReadCost(storeId);
-        allow create: if canOperateIn(storeId);
-        allow update, delete: if isAdminIn(storeId);
+        allow create: if trialOpen(storeId) && canOperateIn(storeId);
+        allow update, delete: if trialOpen(storeId) && isAdminIn(storeId);
       }
       match /stocktakes/{id} {
         allow read: if canReadCost(storeId);
-        allow create: if canOperateIn(storeId) && (notTestFlag(request.resource.data) || isAdminIn(storeId));
-        allow update, delete: if isAdminIn(storeId);
+        allow create: if trialOpen(storeId) && canOperateIn(storeId) && (notTestFlag(request.resource.data) || isAdminIn(storeId));
+        allow update, delete: if trialOpen(storeId) && isAdminIn(storeId);
       }
       match /audit/{id} {
         allow read: if isAdminIn(storeId) || (hasPerm(storeId, 'audit') && canReadCost(storeId));
-        allow create: if validAuditEntry(id, request.resource.data);
+        allow create: if trialOpen(storeId) && validAuditEntry(id, request.resource.data);
         function validAuditEntry(id, entry) {
           return entry.action == 'stock.receive'
             ? canReceiveIn(storeId) && entry.userId == request.auth.uid && !('amount' in entry)
@@ -202,7 +212,7 @@ service cloud.firestore {
       }
       match /dispensing/{id} {
         allow read: if hasPerm(storeId, 'dispensing');
-        allow create: if hasPerm(storeId, 'dispensing')
+        allow create: if trialOpen(storeId) && hasPerm(storeId, 'dispensing')
           && request.resource.data.invoiceId == id
           && request.resource.data.pharmacistId is string
           && request.resource.data.patientName is string && request.resource.data.patientName.size() > 0 && request.resource.data.patientName.size() <= 100
@@ -216,7 +226,7 @@ service cloud.firestore {
       }
       match /insurancePlans/{id} {
         allow read: if canOperateIn(storeId);
-        allow create: if isAdminIn(storeId) && request.resource.data.keys().hasOnly(['id', 'name', 'discountPercent', 'maxLimit'])
+        allow create: if trialOpen(storeId) && isAdminIn(storeId) && request.resource.data.keys().hasOnly(['id', 'name', 'discountPercent', 'maxLimit'])
           && request.resource.data.id == id && request.resource.data.name is string
           && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
           && request.resource.data.discountPercent is number && request.resource.data.discountPercent >= 0 && request.resource.data.discountPercent <= 100
@@ -225,7 +235,7 @@ service cloud.firestore {
       }
       match /insuranceClaims/{id} {
         allow read: if canOperateIn(storeId);
-        allow create: if canOperateIn(storeId) && validClaim(id, request.resource.data);
+        allow create: if trialOpen(storeId) && canOperateIn(storeId) && validClaim(id, request.resource.data);
         allow update, delete: if false;
       }
       function validClaim(id, claim) {

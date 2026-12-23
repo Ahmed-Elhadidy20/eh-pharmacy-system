@@ -40,6 +40,8 @@ const slug = (arg('slug') || '').trim().toLowerCase();
 const admin = (arg('admin') || '').trim().toLowerCase();
 const password = arg('password');
 const pagesProject = arg('pages', slug ? `eh-${slug}` : null);
+const trialDays = Number(arg('trial-days', '14'));
+const trialStartsOn = arg('trial-starts-on', 'first-login');
 
 if (!name || !slug || !admin || !password) {
   console.error('لازم: --name "اسم الصيدلية" --slug short-id --admin username --password "..."');
@@ -48,6 +50,9 @@ if (!name || !slug || !admin || !password) {
 if (!/^[a-z0-9][a-z0-9-]{1,28}$/.test(slug)) { console.error('--slug: حروف إنجليزي صغيرة وأرقام وشرطات فقط (2-29)'); process.exit(1); }
 if (!/^[a-z0-9._-]{3,30}$/.test(admin)) { console.error('--admin: 3-30 حرف إنجليزي/أرقام'); process.exit(1); }
 if (password.length < 8) { console.error('--password: 8 حروف على الأقل'); process.exit(1); }
+if (['eh-nour', 'nour', 'ehpharmacy', 'demo'].includes(slug)) { console.error('الـ slug ده محجوز للديمو — اختار اسم تاني'); process.exit(1); }
+if (!(trialDays > 0 && trialDays <= 365)) { console.error('--trial-days: من 1 لـ 365'); process.exit(1); }
+if (!['first-login', 'create', 'first-invoice'].includes(trialStartsOn)) { console.error("--trial-starts-on: first-login (الافتراضي) أو create أو first-invoice"); process.exit(1); }
 
 const sa = JSON.parse(readFileSync(SA_PATH, 'utf8'));
 const projectId = sa.project_id;
@@ -122,7 +127,24 @@ await patch(`users/${uid}`, {
 });
 console.log('users/' + uid, 'ok — storeId =', slug);
 
-// ---- 3) settings/main مع noSeed ----
+// ---- 3) settings/main: noSeed دايمًا + التجربة ----
+// noSeed: المتجر بيفضل فاضي (مفيش بيانات ديمو تتحط في متجر عميل أبدًا).
+// trialUntil: عدّاه → قراءة بس (القواعد + التطبيق بيمنعوا الكتابة).
+const trialFields = {
+  trialMode: S('readonly'),
+  trialStartsOn: S(trialStartsOn),
+  trialDays: N(trialDays),
+};
+if (trialStartsOn === 'first-login') {
+  // العد يبدأ من أول دخول ناجح لمدير المتجر (auth.ts بيكتب trialStartedAt + trialUntil ساعتها)
+  console.log(`التجربة: ${trialDays} يوم بتبدأ من أول دخول للمدير — قبل كده المتجر مفتوح بلا حد زمني`);
+} else if (trialStartsOn === 'create') {
+  const until = new Date(Date.now() + trialDays * 86400000).toISOString();
+  trialFields.trialUntil = { timestampValue: until };
+  console.log(`التجربة: ${trialDays} يوم من تاريخ الإنشاء → تنتهي ${until}`);
+} else {
+  console.log(`التجربة: ${trialDays} يوم بتبدأ من أول فاتورة (trialUntil هتتكتب ساعتها)`);
+}
 await patch(`stores/${slug}/settings/main`, {
   noSeed: B(true),
   settings: { mapValue: { fields: {
@@ -131,8 +153,9 @@ await patch(`stores/${slug}/settings/main`, {
   } } },
   seededAt: S(new Date().toISOString()),
   version: N(1),
+  ...trialFields,
 });
-console.log(`stores/${slug}/settings/main ok — noSeed=true (المتجر هيفضل فاضي)`);
+console.log(`stores/${slug}/settings/main ok — noSeed=true (المتجر هيفضل فاضي) + تجربة ${trialDays} يوم`);
 
 // ---- 4) Pages ----
 if (flag('deploy')) {

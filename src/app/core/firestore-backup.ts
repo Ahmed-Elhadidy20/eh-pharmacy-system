@@ -1,4 +1,4 @@
-import { collection, doc, getDocFromServer, getDocsFromServer, runTransaction, writeBatch, type Firestore } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDocFromServer, getDocsFromServer, query, runTransaction, where, writeBatch, type Firestore } from 'firebase/firestore';
 import type { AuditEntry, BackupMeta } from './models';
 
 export const FIRESTORE_BACKUP_COLLECTIONS = ['items','batches','invoices','returns','purchases','suppliers',
@@ -151,6 +151,26 @@ function restorableDiff(a:FirestoreBackup, b:FirestoreBackup):string {
   return 'ترتيب المستندات';
 }
 
+/** آخر عدد نسخ بنحتفظ بيه على السيرفر */
+export const KEEP_BACKUPS = 14;
+
+/** ضغط gzip → base64 (المتصفح فيه CompressionStream، مفيش مكتبات) */
+async function gzipBase64(text: string): Promise<string> {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+async function gunzipBase64(b64: string): Promise<string> {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return await new Response(stream).text();
+}
+
 export class FirestoreBackupStore {
   constructor(private readonly db:Firestore, private readonly storeId:string) {}
   async read():Promise<FirestoreBackup> {
@@ -178,23 +198,44 @@ export class FirestoreBackupStore {
       }
       return row['data'];
     }).join('');
-    if (typeof meta['sizeBytes'] === 'number' && raw.length !== meta['sizeBytes']) throw new Error('حجم النسخة مش مطابق للأجزاء المحفوظة.');
-    return raw;
+    const raw2 = meta['compressed'] === true ? await gunzipBase64(raw) : raw;
+    if (typeof meta['sizeBytes'] === 'number' && raw2.length !== meta['sizeBytes']) throw new Error('حجم النسخة مش مطابق للأجزاء المحفوظة.');
+    return raw2;
   }
   async save(backup:FirestoreBackup,userName:string,userId:string,reason:string):Promise<BackupMeta> {
     const raw=JSON.stringify(backup); const store=doc(this.db,'stores',this.storeId);
     const at=new Date().toISOString(); const id='bk-' + crypto.randomUUID();
-    const parts=raw.match(/[\s\S]{1,150000}/gu) ?? [];
+    // مضغوطة: نفس البيانات بنسبة أصغر، والاستعادة بتفك الضغط الأول
+    const packed=await gzipBase64(raw);
+    const parts=packed.match(/[\s\S]{1,150000}/gu) ?? [];
     if (new TextEncoder().encode(raw).length > 6_000_000 || parts.length > 50) throw new Error('النسخة أكبر من حد الكتابة الآمنة مرة واحدة. محتاجة إجراء صيانة منفصل.');
     const counts=Object.fromEntries(FIRESTORE_BACKUP_COLLECTIONS.map(name=>[name==='invoices'?'sales':name,backup.collections[name].length]));
-    const meta:BackupMeta={id,at,by:userName,userId,reason,parts:parts.length,sizeBytes:raw.length,counts};
+    const meta:BackupMeta={id,at,by:userName,userId,reason,parts:parts.length,sizeBytes:raw.length,compressed:true,storedBytes:packed.length,counts};
     const batch=writeBatch(this.db);
     for(const [seq,data] of parts.entries()) batch.set(doc(store,'settings',`${id}-p${seq}`),{kind:'backupPart',backupId:id,seq,data});
     batch.set(doc(store,'settings',id),{...meta,kind:'backup'});
     await batch.commit();
     if (await this.readPayload(id)!==raw) throw new Error('مقدرتش أأكد محتوى النسخة بعد الحفظ.');
+    await this.prune(KEEP_BACKUPS);
     return meta;
   }
+  /** بيسيب آخر keep نسخة على السيرفر ويمسح الأقدم (الميتا + الأجزاء) */
+  async prune(keep = KEEP_BACKUPS): Promise<number> {
+    const store = doc(this.db, 'stores', this.storeId);
+    const snap = await getDocsFromServer(query(collection(store, 'settings'), where('kind', '==', 'backup')));
+    const metas = snap.docs
+      .map(d => ({ id: d.id, at: String((d.data() as { at?: string }).at ?? ''), parts: Number((d.data() as { parts?: number }).parts ?? 0) }))
+      .sort((a, b) => b.at.localeCompare(a.at));
+    const doomed = metas.slice(keep);
+    for (const meta of doomed) {
+      for (let seq = 0; seq < Math.min(meta.parts, 400); seq++) {
+        await deleteDoc(doc(store, 'settings', `${meta.id}-p${seq}`));
+      }
+      await deleteDoc(doc(store, 'settings', meta.id));
+    }
+    return doomed.length;
+  }
+
   preview(target:FirestoreBackup,current:FirestoreBackup):number {
     let changed=canonical(target.settings)===canonical(current.settings)?0:1;
     for(const name of FIRESTORE_BACKUP_COLLECTIONS) {

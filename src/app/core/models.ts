@@ -270,6 +270,10 @@ export interface BackupMeta {
   reason: string;
   parts: number;
   sizeBytes: number;
+  /** النسخة متخزنة مضغوطة (gzip) — القديمة اللي مش فيها العلامة دي بتتقرا زي ما هي */
+  compressed?: boolean;
+  /** حجم البيانات المخزنة فعليًا بعد الضغط */
+  storedBytes?: number;
   counts: Record<string, number>;
 }
 

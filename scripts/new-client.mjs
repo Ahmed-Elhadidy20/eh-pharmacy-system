@@ -38,7 +38,9 @@ const EMAIL_DOMAIN = 'ehpharmacy.app';
 const name = arg('name');
 const slug = (arg('slug') || '').trim().toLowerCase();
 const admin = (arg('admin') || '').trim().toLowerCase();
-const password = arg('password');
+// كلمة المرور: من --password أو من ملف (--password-file) — عشان محدش يطبعها في أي مكان
+const passwordFile = arg('password-file');
+const password = arg('password') || (passwordFile && existsSync(passwordFile) ? readFileSync(passwordFile, 'utf8').trim() : null);
 const pagesProject = arg('pages', slug ? `eh-${slug}` : null);
 const trialDays = Number(arg('trial-days', '14'));
 const trialStartsOn = arg('trial-starts-on', 'first-login');

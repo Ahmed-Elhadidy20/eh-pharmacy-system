@@ -4,6 +4,7 @@ import { Auth } from '../core/auth';
 import { allowedPermissions, effectivePermissions, type Perm } from '../core/permissions';
 import { Db } from '../core/store';
 import { DeviceBackup } from '../core/device-backup';
+import { DriveBackup } from '../core/drive-backup';
 import { BackupMeta, Role, Settings, User } from '../core/models';
 import { discountLimit } from '../core/discounts';
 import { fmtDateTime, roleLabel, uid } from '../core/util';
@@ -473,41 +474,52 @@ export class SettingsPage {
   restoreImpact = signal<{ at: string; lost: Array<{ label: string; count: number }>; invoices: number; others: number; changed?:number } | null>(null);
 
   // ---------- ربط جوجل درايف ----------
-  readonly driveVisible = signal(FLAGS.driveLink || new URLSearchParams(location.search).has('drive'));
-  private engine = () => this.db.localEngine;
-  driveState = computed(() => this.engine()?.driveState() ?? 'unconfigured');
-  driveEmail = computed(() => this.engine()?.driveEmail() ?? '');
-  driveError = computed(() => this.engine()?.driveError() ?? '');
-  remote = computed(() => this.engine()?.remoteBackups() ?? []);
+  private drive = inject(DriveBackup);
+  /** كارت درايف لمتاجر العملاء (وضع Firestore-first) — الديمو ما بيتأثرش */
+  readonly driveVisible = computed(() => this.drive.visible());
+  driveState = computed(() => this.drive.state());
+  driveEmail = computed(() => this.drive.email());
+  driveError = computed(() => this.drive.error());
+  remote = computed(() => this.drive.remote());
 
   async linkDrive() {
-    const e = this.engine();
-    if (!e) {
-      this.toast.show('مزامنة جوجل متاحة في وضع الجهاز بس', 'err');
-      return;
+    try {
+      await this.drive.link();
+      this.toast.show('تم ربط حساب جوجل — النسخ هتتحفظ على درايفك', 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message || 'فشل ربط جوجل', 'err');
     }
-    await e.linkDrive();
-    if (e.driveState() === 'linked') this.toast.show('تم ربط حساب جوجل — النسخ هتتحفظ على درايفك', 'ok');
-    else if (e.driveError()) this.toast.show(e.driveError(), 'err');
   }
 
-  async unlinkDrive() {
-    const e = this.engine();
-    if (!e) return;
-    await e.unlinkDrive();
+  unlinkDrive() {
+    this.drive.unlink();
     this.toast.show('اتفصل حساب جوجل — مفيش نسخ هتترفع لحد ما تربطه تاني', 'ok');
   }
 
+  /** نسخة على السيرفر + نسخة على درايف العميل */
   async driveBackupNow() {
-    await this.makeBackup();
-    await this.engine()?.loadRemote();
+    if (this.busy()) return;
+    this.busy.set(true);
+    try {
+      await this.db.createBackup(this.auth.user()?.name || '', this.auth.user()?.id || '', 'نسخة يدوية');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+      this.busy.set(false);
+      return;
+    }
+    try {
+      const f = await this.drive.uploadNow(this.db.snapshotPayload());
+      this.toast.show(`اترفعت نسخة على درايفك: ${f.name}`, 'ok');
+    } catch (e) {
+      this.toast.show((e as Error).message, 'err');
+    } finally {
+      this.busy.set(false);
+    }
   }
 
   async openDriveFolder() {
-    const e = this.engine();
-    if (!e) return;
     try {
-      const url = await e.folderUrl();
+      const url = await this.drive.folderUrl();
       window.open(url, '_blank', 'noopener');
     } catch (err) {
       this.toast.show((err as Error).message, 'err');
@@ -515,13 +527,13 @@ export class SettingsPage {
   }
 
   async restoreRemote(fileId: string) {
-    const e = this.engine();
-    if (!e) return;
-    if (!confirm('استرجاع النسخة دي هيستبدل كل البيانات الحالية على الجهاز. تكمل؟')) return;
+    if (!confirm('استرجاع النسخة دي هيرجع البيانات للي في الملف. النظام بياخد نسخة أمان قبلها. تكمل؟')) return;
     this.busy.set(true);
     try {
-      const res = await e.restoreRemote(fileId);
-      this.toast.show(`اترجعت النسخة: ${res.items} صنف و${res.sales} فاتورة`, 'ok');
+      const text = await this.drive.download(fileId);
+      const u = this.auth.user();
+      await this.db.restoreFromSnapshot(text, u?.name || '', u?.id || '');
+      this.toast.show('اترجعت النسخة من درايف', 'ok');
     } catch (err) {
       this.toast.show((err as Error).message, 'err');
     } finally {

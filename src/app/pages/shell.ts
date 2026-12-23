@@ -3,6 +3,7 @@ import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/rou
 import { Auth, type Perm } from '../core/auth';
 import { Db } from '../core/store';
 import { DeviceBackup } from '../core/device-backup';
+import { DriveBackup } from '../core/drive-backup';
 import { clearDemoSession } from '../core/demo';
 import { Toast } from '../core/toast';
 import { Trial } from '../core/trial';
@@ -158,6 +159,7 @@ export class Shell {
   private db = inject(Db);
   private router = inject(Router);
   private deviceBackup = inject(DeviceBackup);
+  private driveBackup = inject(DriveBackup);
   private toast = inject(Toast);
 
   demo = () => this.db.demo;
@@ -286,7 +288,13 @@ export class Shell {
     // النسخ على جهاز العميل (بيشتغل والنظام مفتوح — المتصفح مش بيسمح بيه والتطبيق مقفول)
     this.deviceBackup.start(() => this.db.snapshotPayload());
     // النسخة اللحظية: أي عملية ناجحة بتحدّث نسخة الجهاز بعد شوية ثواني
-    this.db.onWrite = () => this.deviceBackup.scheduleLive();
+    this.db.onWrite = () => {
+      this.deviceBackup.scheduleLive();
+      // نسخة تلقائية على درايف العميل بعد كل عملية ناجحة (لو مربوط)
+      this.driveBackup.schedule(this.db.snapshotPayload());
+    };
+    // لو المتجر مربوط بدرايف قبل كده: نجدّد التوكن بصمت ونحدّث قائمة النسخ
+    void this.driveBackup.init();
     // نسخة احتياطية يومية تلقائية أول ما المدير يفتح النظام
     if (this.auth.can('settings')) {
       setTimeout(() => {

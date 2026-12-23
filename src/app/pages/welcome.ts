@@ -35,6 +35,7 @@ import { TRIAL_DAYS, WHATSAPP_DISPLAY, waLink } from '../core/flags';
             <a href="#faq">أسئلة</a>
           </nav>
           <div class="nav-cta">
+            <a class="btn ghost sm" routerLink="/login">دخول النظام</a>
             <a class="btn ghost sm" [attr.href]="sys.demoPath">جرّب الديمو</a>
             <a class="btn sm" [href]="waOrder" target="_blank" rel="noopener">اطلب النظام</a>
           </div>

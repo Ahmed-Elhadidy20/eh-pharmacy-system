@@ -327,7 +327,7 @@ export class Db {
 
     const sSnap = await getDoc(this.storeDoc('settings', SETTINGS_DOC));
     const sData = (sSnap.exists() ? sSnap.data() : null) as
-      | { settings?: Settings; invoiceSeq?: number; seededAt?: string; version?: number }
+      | { settings?: Settings; invoiceSeq?: number; seededAt?: string; version?: number; noSeed?: boolean }
       | null;
 
     const fallback = buildSeed();
@@ -355,7 +355,8 @@ export class Db {
     };
 
     // قاعدة فاضية + الحساب بيقدر يكتب (مدير) → نزرع بيانات الديمو مرة واحدة
-    if (!st.items.length && this.writable) {
+    // ما عدا نسخة عميل حقيقي: لو settings/main فيه noSeed=true يفضل فاضي (scripts/new-client.mjs بيكتبه)
+    if (!st.items.length && this.writable && !sData?.noSeed) {
       const fresh = buildSeed();
       this.state.set(fresh);
       this.written = {};

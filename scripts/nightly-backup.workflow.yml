@@ -1,3 +1,4 @@
+# انسخ الملف ده لـ .github/workflows/nightly-backup.yml في الريبو (محتاج توكن بـ workflow scope)
 name: نسخة احتياطية ليلية
 
 # نسخة يومية على السيرفر من غير Firebase Functions ولا خطة Blaze:

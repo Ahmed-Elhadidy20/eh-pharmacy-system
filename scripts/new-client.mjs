@@ -161,7 +161,22 @@ await patch(`stores/${slug}/settings/main`, {
 });
 console.log(`stores/${slug}/settings/main ok — noSeed=true (المتجر هيفضل فاضي) + تجربة ${trialDays} يوم`);
 
-// ---- 4) Pages ----
+// ---- 4) Worker النسخة الليلية (Worker مستقل لكل عميل) ----
+if (!flag('no-worker')) {
+  try {
+    execFileSync('node', ['backup-worker/deploy-client.mjs',
+      '--project', projectId, '--store', slug, '--sa', SA_PATH,
+      '--name', `eh-${slug}-nightly-backup`], {
+      stdio: 'inherit',
+      env: { ...process.env, CLOUDFLARE_API_TOKEN: existsSync(CF_PATH) ? readFileSync(CF_PATH, 'utf8').trim() : process.env.CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID },
+    });
+    console.log(`Worker النسخة الليلية: eh-${slug}-nightly-backup (cron 0 1 * * *)`);
+  } catch (e) {
+    console.error('تحذير: الـWorker ما اتنشرش —', e && e.message ? e.message : e);
+  }
+}
+
+// ---- 5) Pages ----
 if (flag('deploy')) {
   if (!existsSync(CF_PATH)) throw new Error('مفيش توكن Cloudflare في: ' + CF_PATH);
   const cfToken = readFileSync(CF_PATH, 'utf8').trim();

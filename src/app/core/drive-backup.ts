@@ -1,4 +1,7 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
+import { doc, setDoc } from 'firebase/firestore';
+import { Auth } from './auth';
+import { fbDb } from './firebase';
 import { DRIVE_CONFIG, DriveClient, type DriveFile } from './drive';
 import { FLAGS } from './flags';
 import { Db } from './store';
@@ -21,6 +24,7 @@ const EMAIL_KEY = 'eh-drive-email';
 @Injectable({ providedIn: 'root' })
 export class DriveBackup {
   private db = inject(Db);
+  private auth = inject(Auth);
 
   readonly state = signal<DriveState>('unlinked');
   readonly email = signal<string>(safeGet(EMAIL_KEY) || '');
@@ -51,6 +55,7 @@ export class DriveBackup {
   async init(): Promise<void> {
     if (!this.visible()) return;
     if (!DRIVE_CONFIG.clientId) { this.state.set('unconfigured'); return; }
+    if (!this.email() && this.auth.user()?.driveLinked === true) this.email.set('linked');
     if (!this.email()) { this.state.set('unlinked'); return; }
     try {
       const user = await this.client().about();
@@ -73,6 +78,7 @@ export class DriveBackup {
       const user = await this.client().about();
       this.email.set(user.email || '');
       safeSet(EMAIL_KEY, this.email());
+      void this.saveLinked(true);
       this.state.set('linked');
       await this.refresh();
     } catch (e) {
@@ -83,12 +89,24 @@ export class DriveBackup {
   }
 
   unlink(): void {
+    void this.saveLinked(false);
     safeSet(EMAIL_KEY, '');
     this.email.set('');
     this.remote.set([]);
     this.state.set('unlinked');
     this.folders = null;
     this.clientRef = null;
+  }
+
+  /**
+   * الربط بيتبع الحساب: بنعلّم users/{uid}.driveLinked (القواعد بتسمح للمستخدم
+   * يكتب الحقل ده لوحده بس، مش أي صلاحية تانية). لو القواعد لسه قديمة، الكتابة بتفشل
+   * بهدوء والربط بيفضل على الجهاز.
+   */
+  private async saveLinked(value: boolean): Promise<void> {
+    const uid = this.auth.user()?.id;
+    if (!uid) return;
+    try { await setDoc(doc(fbDb, 'users', uid), { driveLinked: value }, { merge: true }); } catch { /* القواعد لسه قديمة */ }
   }
 
   /** رفع نسخة الآن (نص البيانات الحالي) */

@@ -58,6 +58,10 @@ service cloud.firestore {
       allow read: if signedIn() && (request.auth.uid == uid ||
         (activeUser() && myRole() == 'admin' && resource.data.storeId == myStore()));
       allow create: if trialOpen(myStore()) && activeUser() && myRole() == 'admin' && request.resource.data.storeId == myStore();
+      // كل مستخدم يقدر يعلّم حسابه إنه مربوط بدرايف جوجل (حقل واحد بس، ومش بيغيّر أي صلاحية)
+      allow update: if signedIn() && request.auth.uid == uid && activeUser()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['driveLinked'])
+        && request.resource.data.driveLinked is bool;
       allow update: if trialOpen(myStore()) && activeUser() && myRole() == 'admin' && resource.data.storeId == myStore()
         && request.resource.data.storeId == myStore()
         && (request.auth.uid != uid || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['active', 'deleted', 'role', 'perms']))

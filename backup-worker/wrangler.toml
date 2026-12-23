@@ -1,0 +1,11 @@
+name = "eh-nour-nightly-backup"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+# ٣:٠٠ صباحًا بتوقيت القاهرة = ١:٠٠ UTC
+[triggers]
+crons = ["0 1 * * *"]
+
+[vars]
+BACKUP_STORES = "eh-nour"
+KEEP = "14"

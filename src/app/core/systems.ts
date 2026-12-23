@@ -146,6 +146,7 @@ const pharmacy: SystemConfig = {
   ],
   extras: [
     { t: 'محطة إضافية', p: '1,000 ج.م / سنة' },
+    { t: 'فرع إضافي', p: '2,000 ج.م / سنة' },
     { t: 'نقل البيانات والتدريب والدعم', p: 'داخل الطلب' },
   ],
   faqs: commonFaqs('إدارة الصيدلية', 'eh-pharmacy-system.pages.dev'),

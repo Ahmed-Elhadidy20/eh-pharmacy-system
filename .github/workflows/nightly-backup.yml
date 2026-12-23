@@ -1,0 +1,24 @@
+name: نسخة احتياطية ليلية
+
+# نسخة يومية على السيرفر من غير Firebase Functions ولا خطة Blaze:
+# GitHub Actions بيشغّل السكريبت كل ليلة، بيدخل بالـ service account من الـ secrets،
+# وبيحفظ snapshot مضغوط في Firestore (stores/{storeId}/settings/bk-…) ويسيب آخر 14 نسخة.
+on:
+  schedule:
+    - cron: '0 1 * * *'   # 3:00 صباحًا بتوقيت القاهرة (1:00 UTC)
+  workflow_dispatch:        # تشغيل يدوي من تبويب Actions
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: نسخة احتياطية
+        env:
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+          BACKUP_STORES: eh-nour
+        run: node scripts/nightly-backup.mjs --stores "$BACKUP_STORES"

@@ -155,6 +155,8 @@ await patch(`stores/${slug}/settings/main`, {
   } } },
   seededAt: S(new Date().toISOString()),
   version: N(1),
+  // لازم يكون موجود: قراءة/كتابة النسخ الاحتياطية بتتحقق من رقم الفواتير
+  invoiceSeq: N(1),
   ...trialFields,
 });
 console.log(`stores/${slug}/settings/main ok — noSeed=true (المتجر هيفضل فاضي) + تجربة ${trialDays} يوم`);
